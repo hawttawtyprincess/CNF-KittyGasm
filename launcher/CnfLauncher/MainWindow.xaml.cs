@@ -294,9 +294,9 @@ public partial class MainWindow : Window
             UpdateFrameGenEnabled();
             // DLSS 5 neural rendering (KittyGasm 2.0): larp loads DLSSNR-AMD's network when LARP_NR names it.
             NeuralCheck.IsChecked = (ReadPsEnv(launchText, "LARP_NR") ?? "").Length > 0;
-            NeuralCheck.IsEnabled = File.Exists(NrDll);
+            NeuralCheck.IsEnabled = true;
             SelectTag(NrScaleBox, NrScaleTag(ReadNrWorkingScale()), "1");
-            NrScaleBox.IsEnabled = File.Exists(NrDll);
+            NrScaleBox.IsEnabled = true;
 
             var exp = Get(s, "exposure", "default");
             if (exp == "0" || exp == "0.0") exp = "default";
@@ -539,7 +539,44 @@ public partial class MainWindow : Window
     private async void NeuralCheck_Checked(object sender, RoutedEventArgs e)
     {
         if (_loading) return;
-        if (!await EnsureNrModelAsync()) NeuralCheck.IsChecked = false;
+        if (!await EnsureNrFilesAsync() || !await EnsureNrModelAsync()) NeuralCheck.IsChecked = false;
+    }
+
+    /// <summary>
+    /// DLSS 5 on without its files (an update from v1.x brings only larp and the launcher): offers to download
+    /// them from this project's GitHub release, checked before use. True when bin\dlssnr\kgnr.dll is there.
+    /// </summary>
+    private async Task<bool> EnsureNrFilesAsync()
+    {
+        if (File.Exists(NrDll)) return true;
+        var answer = MessageBox.Show(
+            $"DLSS 5 for AMD isn't installed yet. Download it now? ({NrLibraries.DownloadSize}, DLSSNR-AMD with ACO Mode, MIT licence, from KittyGasm's own GitHub release, checked before use)\n\n" +
+            "It needs an AMD Radeon RX 9000 series card. No NVIDIA file is included: next you pick nvngx_dlssnr.dll from a DLSS 5 game you own.",
+            "KittyGasm — DLSS 5", MessageBoxButton.YesNo, MessageBoxImage.Question);
+        if (answer != MessageBoxResult.Yes) return false;
+        NeuralCheck.IsEnabled = false;
+        PlayButton.IsEnabled = false;
+        StatusText.Foreground = (Brush)FindResource("TextMuted");
+        StatusText.Text = "Downloading DLSS 5 for AMD from KittyGasm's GitHub… 0%";
+        try
+        {
+            var progress = new Progress<int>(p => StatusText.Text = $"Downloading DLSS 5 for AMD from KittyGasm's GitHub… {p}%");
+            await NrLibraries.DownloadAsync(CnfRoot, progress);
+            StatusText.Foreground = (Brush)FindResource("AccentGreen");
+            StatusText.Text = "✓ DLSS 5 for AMD installed — checked against the release's file.";
+            return File.Exists(NrDll);
+        }
+        catch (Exception ex)
+        {
+            StatusText.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#FB7185"));
+            StatusText.Text = "✕ DLSS 5 download failed: " + ex.Message.Split('\n')[0];
+            return false;
+        }
+        finally
+        {
+            NeuralCheck.IsEnabled = true;
+            if (!_running) RefreshGameStatus();
+        }
     }
 
     /// <summary>
@@ -602,7 +639,7 @@ public partial class MainWindow : Window
         }
         finally
         {
-            NeuralCheck.IsEnabled = File.Exists(NrDll);
+            NeuralCheck.IsEnabled = true;
         }
         if (code == 0 && NrModelPresent())
         {
@@ -903,10 +940,10 @@ public partial class MainWindow : Window
         if (!await EnsureFsrBeforePlayAsync()) return;
 
         // DLSS 5 on without its model: ask for the DLSS 5 file; without one, play with DLSS 5 off.
-        if (NeuralCheck.IsChecked == true && !await EnsureNrModelAsync())
+        if (NeuralCheck.IsChecked == true && (!await EnsureNrFilesAsync() || !await EnsureNrModelAsync()))
         {
             NeuralCheck.IsChecked = false;
-            StatusText.Text = "DLSS 5 Neural Rendering is off: no DLSS 5 file was picked.";
+            StatusText.Text = "DLSS 5 Neural Rendering is off: its files or the DLSS 5 file are missing.";
         }
 
         try
