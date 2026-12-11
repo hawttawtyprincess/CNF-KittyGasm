@@ -430,60 +430,87 @@ $target  = '{Esc(cnfRoot)}'
 $relaunch = '{Esc(relaunchExe)}'
 $fallbackExe = '{Esc(currentExe)}'
 $staging = '{Esc(stagingRoot)}'
+$tag = '{Esc(tagName)}'
+$logDir = Join-Path $target 'logs'
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+$log = Join-Path $logDir 'update.log'
+$failed = Join-Path $logDir 'update-failed.txt'
+function Write-Log($m) {{ Add-Content -LiteralPath $log -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + '  ' + $m) -Encoding UTF8 }}
 
-# Wait for CnfLauncher.exe to exit so the exe can be replaced cleanly
-for ($i = 0; $i -lt 60; $i++) {{
-    if (-not (Get-Process -Id $launcherPid -ErrorAction SilentlyContinue)) {{ break }}
-    Start-Sleep -Milliseconds 250
-}}
-
-New-Item -ItemType Directory -Force -Path $target | Out-Null
-New-Item -ItemType Directory -Force -Path (Join-Path $target 'bin') | Out-Null
-
-# Copy bin\larp.exe
-$srcLarp = Join-Path $payload 'bin\larp.exe'
-if (Test-Path $srcLarp) {{
-    Copy-Item -LiteralPath $srcLarp -Destination (Join-Path $target 'bin\larp.exe') -Force
-}}
-
-# Copy bin\shader-replace\* if included in the update
-$srcShaders = Join-Path $payload 'bin\shader-replace'
-if (Test-Path $srcShaders) {{
-    $dstShaders = Join-Path $target 'bin\shader-replace'
-    New-Item -ItemType Directory -Force -Path $dstShaders | Out-Null
-    Copy-Item -Path (Join-Path $srcShaders '*') -Destination $dstShaders -Recurse -Force
-}}
-
-# Copy bin\launch.ps1 ONLY if missing so user's saved launcher env settings stay intact
-$srcLaunch = Join-Path $payload 'bin\launch.ps1'
-$dstLaunch = Join-Path $target 'bin\launch.ps1'
-if ((Test-Path $srcLaunch) -and -not (Test-Path $dstLaunch)) {{
-    Copy-Item -LiteralPath $srcLaunch -Destination $dstLaunch -Force
-}}
-
-# Copy CnfLauncher.exe, BUILD.txt, LICENSE
-foreach ($f in @('CnfLauncher.exe', 'BUILD.txt', 'LICENSE')) {{
-    $src = Join-Path $payload $f
-    if (Test-Path $src) {{
-        Copy-Item -LiteralPath $src -Destination (Join-Path $target $f) -Force
+# Copies one file, retrying for up to 30 s while it is locked (the old launcher or the game still closing).
+function Copy-Retry($src, $dst) {{
+    for ($i = 1; ; $i++) {{
+        try {{ Copy-Item -LiteralPath $src -Destination $dst -Force; Write-Log ('copied ' + $dst); return }}
+        catch {{
+            if ($i -ge 60) {{ throw ('could not replace ' + $dst + ': ' + $_.Exception.Message) }}
+            if ($i -eq 1) {{ Write-Log ('waiting for ' + $dst + ': ' + $_.Exception.Message) }}
+            Start-Sleep -Milliseconds 500
+        }}
     }}
 }}
 
-# Ensure BUILD.txt reflects the updated version if zip didn't contain one
-$dstBuild = Join-Path $target 'BUILD.txt'
-if (-not (Test-Path (Join-Path $payload 'BUILD.txt'))) {{
-    $larp = Join-Path $target 'bin\larp.exe'
-    if (Test-Path $larp) {{
-        $h = (Get-FileHash -LiteralPath $larp -Algorithm SHA256).Hash
-        Set-Content -LiteralPath $dstBuild -Value ('{Esc(tagName)} - bin\larp.exe SHA-256 ' + $h) -Encoding UTF8
+$ok = $false
+try {{
+    Write-Log ('updating ' + $target + ' to ' + $tag)
+    Remove-Item -LiteralPath $failed -Force -ErrorAction SilentlyContinue
+
+    # Wait up to 60 s for CnfLauncher.exe, and a game started from this folder, to exit.
+    for ($i = 0; $i -lt 240; $i++) {{
+        $busy = @(Get-Process -Id $launcherPid -ErrorAction SilentlyContinue) +
+                @(Get-Process -Name larp -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -and $_.Path.StartsWith($target, [StringComparison]::OrdinalIgnoreCase) }})
+        if ($busy.Count -eq 0) {{ break }}
+        if ($i -eq 0) {{ Write-Log 'waiting for the launcher and the game to close' }}
+        Start-Sleep -Milliseconds 250
     }}
+
+    New-Item -ItemType Directory -Force -Path (Join-Path $target 'bin') | Out-Null
+
+    # bin\larp.exe
+    $srcLarp = Join-Path $payload 'bin\larp.exe'
+    if (Test-Path $srcLarp) {{ Copy-Retry $srcLarp (Join-Path $target 'bin\larp.exe') }}
+
+    # bin\shader-replace\*, if the update has it
+    $srcShaders = Join-Path $payload 'bin\shader-replace'
+    if (Test-Path $srcShaders) {{
+        $dstShaders = Join-Path $target 'bin\shader-replace'
+        New-Item -ItemType Directory -Force -Path $dstShaders | Out-Null
+        Copy-Item -Path (Join-Path $srcShaders '*') -Destination $dstShaders -Recurse -Force
+        Write-Log 'copied bin\shader-replace'
+    }}
+
+    # bin\launch.ps1 ONLY if missing, so the player's saved launcher settings stay intact
+    $srcLaunch = Join-Path $payload 'bin\launch.ps1'
+    $dstLaunch = Join-Path $target 'bin\launch.ps1'
+    if ((Test-Path $srcLaunch) -and -not (Test-Path $dstLaunch)) {{ Copy-Retry $srcLaunch $dstLaunch }}
+
+    # CnfLauncher.exe, LICENSE, START-HERE.txt, then BUILD.txt last (it names the version now installed)
+    foreach ($f in @('CnfLauncher.exe', 'LICENSE', 'START-HERE.txt', 'BUILD.txt')) {{
+        $src = Join-Path $payload $f
+        if (Test-Path $src) {{ Copy-Retry $src (Join-Path $target $f) }}
+    }}
+
+    # BUILD.txt from larp.exe's hash if the update had none
+    if (-not (Test-Path (Join-Path $payload 'BUILD.txt'))) {{
+        $larp = Join-Path $target 'bin\larp.exe'
+        if (Test-Path $larp) {{
+            $h = (Get-FileHash -LiteralPath $larp -Algorithm SHA256).Hash
+            Set-Content -LiteralPath (Join-Path $target 'BUILD.txt') -Value ($tag + ' - bin\larp.exe SHA-256 ' + $h) -Encoding UTF8
+        }}
+    }}
+    $ok = $true
+    Write-Log ('done: ' + $tag + ' installed')
+}}
+catch {{
+    $msg = $_.Exception.Message
+    try {{ Write-Log ('FAILED: ' + $msg) }} catch {{ }}
+    try {{ Set-Content -LiteralPath $failed -Value ($tag + '|' + $msg) -Encoding UTF8 }} catch {{ }}
 }}
 
-# Relaunch updated launcher
-$exeToRun = if (Test-Path $relaunch) {{ $relaunch }} else {{ $fallbackExe }}
-if (Test-Path $exeToRun) {{
-    Start-Process -FilePath $exeToRun -WorkingDirectory $target
-}}
+# Reopen the launcher, updated or not (a failed update says so when it opens)
+try {{
+    $exeToRun = if (Test-Path $relaunch) {{ $relaunch }} else {{ $fallbackExe }}
+    if (Test-Path $exeToRun) {{ Start-Process -FilePath $exeToRun -WorkingDirectory $target }}
+}} catch {{ try {{ Write-Log ('could not reopen the launcher: ' + $_.Exception.Message) }} catch {{ }} }}
 
 Start-Sleep -Seconds 2
 Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue

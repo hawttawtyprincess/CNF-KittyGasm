@@ -50,6 +50,8 @@ public partial class MainWindow : Window
             ApplyHardwareLabels(_hardware);
             var hadSettingsBefore = File.Exists(SettingsIni);
             LoadFromDisk();
+            // An update that could not finish leaves logs\update-failed.txt (tag|reason): say so once.
+            ShowFailedUpdate();
             _clockTick = FindResource("KitCatClockTick") as Storyboard;
             _clockTick?.Begin(this, isControllable: true);
 
@@ -1579,6 +1581,23 @@ public partial class MainWindow : Window
     }
 
     private void Close_Click(object sender, RoutedEventArgs e) => Close();
+
+    private void ShowFailedUpdate()
+    {
+        var marker = Path.Combine(CnfRoot, "logs", "update-failed.txt");
+        if (!File.Exists(marker)) return;
+        try
+        {
+            var parts = File.ReadAllText(marker).Trim().Split('|', 2);
+            File.Delete(marker);
+            var reason = parts.Length > 1 ? parts[1] : "unknown";
+            MessageBox.Show(
+                $"The update to {parts[0]} did not finish:\n{reason}\n\nClose the game if it is running and press Update again. Details are in logs\\update.log.",
+                "CNF-KittyGasm Updater", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
 
     /// <summary>
     /// The bottom ✕: closes this install's game, whichever launcher started it; never the launcher (the top ✕ does
