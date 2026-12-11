@@ -25,7 +25,7 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -138,6 +138,7 @@ api! {
     close_gamepad: c"SDL_CloseGamepad" => unsafe extern "C" fn(Gamepad),
     gamepad_connected: c"SDL_GamepadConnected" => unsafe extern "C" fn(Gamepad) -> bool,
     get_gamepad_name: c"SDL_GetGamepadName" => unsafe extern "C" fn(Gamepad) -> *const c_char,
+    get_gamepad_vendor: c"SDL_GetGamepadVendor" => unsafe extern "C" fn(Gamepad) -> u16,
     get_gamepad_button: c"SDL_GetGamepadButton" => unsafe extern "C" fn(Gamepad, c_int) -> bool,
     get_gamepad_axis: c"SDL_GetGamepadAxis" => unsafe extern "C" fn(Gamepad, c_int) -> i16,
     rumble_gamepad: c"SDL_RumbleGamepad" => unsafe extern "C" fn(Gamepad, u16, u16, u32) -> bool,
@@ -220,6 +221,23 @@ struct Snapshot {
     changes: u32,
 }
 
+/// Sony USB/Bluetooth vendor ID (DualShock 4, DualSense, DualSense Edge).
+const SONY_VENDOR: u16 = 0x054C;
+
+/// Whether a gamepad reported by SDL should be left to native PlayStation HID
+/// (`super::playstation`) so DualSense adaptive triggers, dynamic lightbar,
+/// and touchpad work even when `SDL3.dll` is bundled.
+fn is_sony_hid_pad(vendor: u16, name: &str) -> bool {
+    if vendor == SONY_VENDOR {
+        return true;
+    }
+    let lower = name.to_ascii_lowercase();
+    lower.contains("dualsense")
+        || lower.contains("dualshock")
+        || lower.contains("ps5 controller")
+        || lower.contains("ps4 controller")
+}
+
 /// Between the thread and the source.
 struct Shared {
     pads: Mutex<[Option<Snapshot>; PADS]>,
@@ -228,32 +246,64 @@ struct Shared {
     rumble: Mutex<[Option<(u16, u16)>; PADS]>,
     /// Set when `rumble` has pending speeds so the tick loop skips locking on idle ticks.
     rumble_dirty: AtomicBool,
+    /// Native PlayStation / Switch HID pad id currently filling each empty SDL slot,
+    /// or `u64::MAX` when the slot holds an SDL pad or is empty.
+    ps_slot_ids: [AtomicU64; PADS],
 }
 
-/// The source: SDL's pads, the keyboard as with XInput.
+/// The source: SDL's pads, with native PlayStation HID (`super::playstation`)
+/// filling empty slots so DualSense adaptive triggers and lightbar work even
+/// when `SDL3.dll` is present.
 pub(super) struct Sdl {
     shared: Arc<Shared>,
     packets: Packets,
+    ps_cache: Vec<(u64, PadState)>,
 }
 
 impl Source for Sdl {
     fn pad(&mut self, slot: usize) -> Option<PadState> {
-        let Some(pad) = lock(&self.shared.pads)[slot] else {
-            self.packets.gone(slot);
-            return None;
-        };
-        self.packets.read(slot, pad.changes, pad.down, &pad.state);
-        Some(pad.state)
+        if slot == 0 {
+            if super::playstation::mode() == super::playstation::Mode::Off {
+                self.ps_cache.clear();
+            } else {
+                super::playstation::pads_into(&mut self.ps_cache);
+            }
+            self.ps_cache.extend(super::switch::pads());
+        }
+        let pads = *lock(&self.shared.pads);
+        if let Some(pad) = pads[slot] {
+            self.shared.ps_slot_ids[slot].store(u64::MAX, Ordering::Relaxed);
+            self.packets.read(slot, pad.changes, pad.down, &pad.state);
+            return Some(pad.state);
+        }
+        let empty_before = (0..slot).filter(|&i| pads[i].is_none()).count();
+        if let Some(&(ps_id, ps_pad)) = self.ps_cache.get(empty_before) {
+            self.shared.ps_slot_ids[slot].store(ps_id, Ordering::Relaxed);
+            super::observe_host_pad(slot, super::HostPadSource::PlayStationHid, &ps_pad);
+            return Some(ps_pad);
+        }
+        self.shared.ps_slot_ids[slot].store(u64::MAX, Ordering::Relaxed);
+        self.packets.gone(slot);
+        None
     }
 
     fn keys(&mut self) -> Vec<KeyState> {
         host::keys()
     }
 
-    /// Leaves the speeds for the thread, which owns SDL.
+    /// Routes rumble to native PlayStation HID for slots filled by DualSense/DS4,
+    /// or leaves speeds for the SDL thread otherwise.
     fn rumbler(&self) -> Rumbler {
         let shared = self.shared.clone();
         Box::new(move |slot, low, high| {
+            let ps_id = shared.ps_slot_ids[slot].load(Ordering::Relaxed);
+            if ps_id >= super::switch::ID_BASE && ps_id != u64::MAX {
+                return;
+            }
+            if ps_id != u64::MAX {
+                super::playstation::rumble(ps_id, low, high);
+                return;
+            }
             lock(&shared.rumble)[slot] = Some((low, high));
             shared.rumble_dirty.store(true, Ordering::Release);
         })
@@ -267,6 +317,7 @@ pub(super) fn start() -> Result<Box<dyn Source>, String> {
         pads: Mutex::new([None; PADS]),
         rumble: Mutex::new([None; PADS]),
         rumble_dirty: AtomicBool::new(false),
+        ps_slot_ids: [const { AtomicU64::new(u64::MAX) }; PADS],
     });
     // Unbuffered: a thread that starts after the wait gave up finds no one
     // to tell, and stops SDL.
@@ -282,6 +333,7 @@ pub(super) fn start() -> Result<Box<dyn Source>, String> {
             Ok(Box::new(Sdl {
                 shared,
                 packets: Packets::default(),
+                ps_cache: Vec::new(),
             }))
         }
         Ok(Err(why)) => Err(why),
@@ -303,6 +355,12 @@ fn sdl() -> Result<(Api, String), String> {
         (api.set_main_ready)();
         for (name, value) in HINTS {
             (api.set_hint)(name.as_ptr(), value.as_ptr());
+        }
+        // Leave DualShock 4 / DualSense HID interfaces to `super::playstation`
+        // so SDL3 does not hijack output reports (adaptive triggers & lightbar).
+        if super::playstation::mode() != super::playstation::Mode::Off {
+            (api.set_hint)(c"SDL_JOYSTICK_HIDAPI_PS4".as_ptr(), c"0".as_ptr());
+            (api.set_hint)(c"SDL_JOYSTICK_HIDAPI_PS5".as_ptr(), c"0".as_ptr());
         }
         if !(api.init)(SDL_INIT_GAMEPAD) {
             let why = api.error();
@@ -494,8 +552,22 @@ impl Thread<'_> {
                 self.refused.push(id);
                 continue;
             }
-            // SAFETY: an open gamepad; its name or null.
+            // SAFETY: an open gamepad; its name or null and vendor ID.
             let name = unsafe { text((self.api.get_gamepad_name)(gamepad)) };
+            let vendor = unsafe { (self.api.get_gamepad_vendor)(gamepad) };
+            if super::playstation::mode() != super::playstation::Mode::Off
+                && is_sony_hid_pad(vendor, &name)
+            {
+                tracing::info!(
+                    id,
+                    vendor = format_args!("{vendor:#06x}"),
+                    "host pads: leaving Sony pad {name} to native PlayStation HID (adaptive triggers & light bar)"
+                );
+                // SAFETY: an open gamepad, closed once.
+                unsafe { (self.api.close_gamepad)(gamepad) };
+                self.refused.push(id);
+                continue;
+            }
             tracing::info!(slot, "host pads: connected: {name}");
             let raw = Raw::read(&self.api, gamepad);
             self.pads[slot] = Some(Pad {
@@ -639,5 +711,14 @@ mod tests {
         // Guide (5), Misc1 (15), Paddles (16..=19), Misc2+ (21..=25).
         assert_eq!(buttons_from(|b| matches!(b, 5 | 15..=19 | 21..=25)), 0);
         assert_eq!(buttons_from(|b| b == 0 || b == 6 || b == 20), A | MENU | VIEW);
+    }
+
+    #[test]
+    fn sony_hid_pad_detection_matches_dualsense_and_leaves_xbox_alone() {
+        assert!(is_sony_hid_pad(0x054C, "Wireless Controller"));
+        assert!(is_sony_hid_pad(0x0000, "DualSense Wireless Controller"));
+        assert!(is_sony_hid_pad(0x0000, "DualShock 4 Controller"));
+        assert!(!is_sony_hid_pad(0x045E, "Xbox Series X Controller"));
+        assert!(!is_sony_hid_pad(0x2DC8, "8BitDo Ultimate 2C"));
     }
 }
