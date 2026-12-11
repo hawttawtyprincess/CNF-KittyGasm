@@ -1299,6 +1299,126 @@ mod tests {
         assert_eq!(changed, programs, "a program is the same in both forms");
     }
 
+    /// Every listed pixel program with a kill whose killed lanes go on with their quad, with
+    /// every lane going on past the kill (`LARP_KILLS_GO_ON`, #3535): how many translate so,
+    /// that no kill of them asks its quad, how many differ from the form whose lanes leave at
+    /// the kill, and the DXIL size of both forms. `LARP_LIST_BENCH_WAVE64` set: for a host
+    /// whose widest waves are 64 lanes (run alone).
+    #[test]
+    #[ignore = "offline: LARP_LIST_BENCH_DIR is a private, populated pipeline cache"]
+    fn listed_pixel_programs_translate_with_kills_going_on() {
+        use larp_shader::emit::{
+            live_quad_kills, live_quads_lowered, translate_going_on_past_kills, translate_leaving_at_kills,
+        };
+        let Some(dir) = std::env::var_os("LARP_LIST_BENCH_DIR").map(std::path::PathBuf::from) else { return };
+        if std::env::var_os("LARP_LIST_BENCH_WAVE64").is_some() {
+            larp_shader::emit::set_host_max_wave(64);
+        }
+        let bytes = std::fs::read(dir.join(SHADERS_FILE)).unwrap();
+        let (stored, _) = ListedShaders::new(&bytes);
+        let [mut programs, mut kills, mut went_on, mut differ, mut failed, mut left_failed] = [0usize; 6];
+        let [mut on_bytes, mut left_bytes] = [0usize; 2];
+        let mut why: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+        for (short, (_, container, _)) in &stored.0 {
+            let n = live_quad_kills(container);
+            if n == 0 {
+                continue;
+            }
+            programs += 1;
+            kills += n;
+            match translate_going_on_past_kills(container) {
+                Ok(on) => {
+                    let [quads, all] = live_quads_lowered();
+                    assert_eq!(quads, 0, "{short:016x}: a kill still asks its quad");
+                    went_on += all as usize;
+                    match translate_leaving_at_kills(container) {
+                        Ok(left) => {
+                            differ += usize::from(left.dxil != on.dxil);
+                            on_bytes += on.dxil.len();
+                            left_bytes += left.dxil.len();
+                        }
+                        Err(_) => left_failed += 1,
+                    }
+                    let _ = live_quads_lowered();
+                }
+                Err(e) => {
+                    failed += 1;
+                    let _ = live_quads_lowered();
+                    // Counted by kind: the digits (registers, offsets) taken out.
+                    let text: String =
+                        e.to_string().chars().map(|c| if c.is_ascii_digit() { 'N' } else { c }).collect();
+                    *why.entry(text).or_default() += 1;
+                }
+            }
+        }
+        println!(
+            "containers={} pixel programs with such kills={programs} (kills {kills}); every lane going on: \
+             {} translate ({went_on} kills go on, none asks its quad), {differ} differ from the form leaving \
+             at the kill, {left_failed} have no such form; {failed} do not translate and keep the form leaving \
+             at the kill; DXIL of both forms: {on_bytes} bytes going on, {left_bytes} bytes leaving at the kill",
+            stored.0.len(),
+            programs - failed
+        );
+        for (text, count) in &why {
+            println!("  {count} x {text}");
+        }
+        assert!(programs > failed, "no pixel program translates with every lane going on");
+    }
+
+    /// One BLAKE3 over the translation of every listed program as `larp_shader::emit::translate`
+    /// makes it with the environment's switches (its DXIL, or its error text), in the order of
+    /// the programs' hashes: two builds, or two values of a switch, with equal digests translate
+    /// every listed program to the same bytes. `LARP_LIST_BENCH_AMD` set: as on an AMD card;
+    /// `LARP_LIST_BENCH_WAVE64` set: for a host whose widest waves are 64 lanes. Run alone (it
+    /// sets the host for the process).
+    #[test]
+    #[ignore = "offline: LARP_LIST_BENCH_DIR is a private, populated pipeline cache"]
+    fn listed_programs_translation_digest() {
+        let Some(dir) = std::env::var_os("LARP_LIST_BENCH_DIR").map(std::path::PathBuf::from) else { return };
+        let amd = std::env::var_os("LARP_LIST_BENCH_AMD").is_some();
+        let wave64 = std::env::var_os("LARP_LIST_BENCH_WAVE64").is_some();
+        larp_shader::emit::set_host_amd(amd);
+        if wave64 {
+            larp_shader::emit::set_host_max_wave(64);
+        }
+        let bytes = std::fs::read(dir.join(SHADERS_FILE)).unwrap();
+        let (stored, _) = ListedShaders::new(&bytes);
+        let mut programs: Vec<(u64, &[u8])> =
+            stored.0.iter().map(|(short, (_, container, _))| (*short, *container)).collect();
+        programs.sort_unstable_by_key(|(short, _)| *short);
+        let jobs = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let translated: Vec<(blake3::Hash, bool)> = std::thread::scope(|s| {
+            let workers: Vec<_> = programs
+                .chunks(programs.len().div_ceil(jobs).max(1))
+                .map(|part| {
+                    s.spawn(move || -> Vec<(blake3::Hash, bool)> {
+                        part.iter()
+                            .map(|(_, container)| match larp_shader::emit::translate(container) {
+                                Ok(shader) => (blake3::hash(&shader.dxil), true),
+                                Err(e) => (blake3::hash(e.to_string().as_bytes()), false),
+                            })
+                            .collect()
+                    })
+                })
+                .collect();
+            workers.into_iter().flat_map(|w| w.join().unwrap()).collect()
+        });
+        let mut digest = blake3::Hasher::new();
+        let mut failed = 0usize;
+        for ((short, _), (hash, ok)) in programs.iter().zip(&translated) {
+            digest.update(&short.to_le_bytes());
+            digest.update(&[u8::from(*ok)]);
+            digest.update(hash.as_bytes());
+            failed += usize::from(!ok);
+        }
+        println!(
+            "translation digest: host amd={amd} wave64={wave64} programs={} do not translate={failed} digest={}",
+            programs.len(),
+            digest.finalize().to_hex()
+        );
+        assert_eq!(translated.len(), programs.len());
+    }
+
     /// How many of the listed programs do not translate for a host whose widest waves are 64
     /// lanes (AMD), and which: a program that does not translate is not drawn or dispatched
     /// with. Run alone (it sets the host's wave size for the process).
