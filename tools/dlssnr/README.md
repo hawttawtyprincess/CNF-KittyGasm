@@ -21,3 +21,8 @@ Build (Visual Studio 2022 Build Tools, x64):
 
 The models are NVIDIA's: never commit or ship them. `kgnr_test.cpp` runs frames through the DLL outside the game;
 `kgnr_bench.cpp` (`bench.bat`) times the hand-over at 2560x1440: the D3D12 span, the CPU call and the Vulkan GPU time.
+
+`dlssnr-kg2.patch` is applied to the DLSSNR-AMD checkout before building: an MSVC fix in `nr_graph.cpp`, and
+video memory margins that can be set (`NR_VRAM_RESERVE_MB`, default 1024; `NR_VRAM_LOW_MB`, default 384).
+KittyGasm 2.0 caps larp's card memory (`--card-budget 11264` in `launch.ps1`) and lowers them to 256 and 128,
+so GTA VI cannot grow into the network's room and the network is not refused for a margin larp already keeps.
