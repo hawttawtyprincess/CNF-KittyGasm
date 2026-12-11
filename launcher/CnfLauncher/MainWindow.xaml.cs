@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -294,6 +295,8 @@ public partial class MainWindow : Window
             // DLSS 5 neural rendering (KittyGasm 2.0): larp loads DLSSNR-AMD's network when LARP_NR names it.
             NeuralCheck.IsChecked = (ReadPsEnv(launchText, "LARP_NR") ?? "").Length > 0;
             NeuralCheck.IsEnabled = File.Exists(NrDll);
+            SelectTag(NrScaleBox, NrScaleTag(ReadNrWorkingScale()), "1");
+            NrScaleBox.IsEnabled = File.Exists(NrDll);
 
             var exp = Get(s, "exposure", "default");
             if (exp == "0" || exp == "0.0") exp = "default";
@@ -495,6 +498,36 @@ public partial class MainWindow : Window
 
     /// <summary>Where the network reads DLSS 5's model, made from the player's own nvngx_dlssnr.dll.</summary>
     private static string NrData => Path.Combine(CnfRoot, "bin", "dlssnr", "dlssnr-amd");
+
+    /// <summary>DLSSNR-AMD's settings file; its [DlssNr] WorkingScale is the size the network works at.</summary>
+    private static string NrIni => Path.Combine(CnfRoot, "bin", "dlssnr", "dlssnr-amd.ini");
+
+    private static readonly Regex NrWorkingScaleLine = new(@"^(\s*WorkingScale\s*=)[^\r\n]*", RegexOptions.Multiline);
+
+    private static double ReadNrWorkingScale()
+    {
+        try
+        {
+            var m = NrWorkingScaleLine.Match(File.Exists(NrIni) ? File.ReadAllText(NrIni) : "");
+            if (m.Success && double.TryParse(m.Value[m.Groups[1].Length..].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v)) return v;
+        }
+        catch (IOException) { }
+        return 1.0;
+    }
+
+    /// <summary>The picker's step nearest a WorkingScale.</summary>
+    private static string NrScaleTag(double v) => v < 0.375 ? "0.25" : v < 0.625 ? "0.5" : v < 0.875 ? "0.75" : "1";
+
+    private static void WriteNrWorkingScale(string tag)
+    {
+        if (!File.Exists(NrIni) || !double.TryParse(tag, NumberStyles.Float, CultureInfo.InvariantCulture, out var v)) return;
+        var text = File.ReadAllText(NrIni);
+        var m = NrWorkingScaleLine.Match(text);
+        if (!m.Success) return;
+        var line = m.Groups[1].Value + v.ToString("0.000", CultureInfo.InvariantCulture);
+        if (line == m.Value) return;
+        File.WriteAllText(NrIni, text[..m.Index] + line + text[(m.Index + m.Length)..], new UTF8Encoding(false));
+    }
 
     /// <summary>DLSSNR-AMD's model extractor: nvngx_dlssnr.dll in, dlssnr.bin / dlssnr-small.bin out.</summary>
     private static string NrExtractor => Path.Combine(CnfRoot, "bin", "dlssnr", "model-tools", "dlssnr_extract_model.exe");
@@ -750,6 +783,9 @@ public partial class MainWindow : Window
             text = SetPsEnv(text, "LARP_WORKER_PLACEMENT", IsPipelineCacheCold(out _) ? "off" : "on");
             File.WriteAllText(LaunchPs1, text, utf8);
         }
+
+        // 1b. DLSS 5 scale (KittyGasm 2.0): WorkingScale in DLSSNR-AMD's own settings file.
+        WriteNrWorkingScale(SelectedTag(NrScaleBox));
 
         // 2. Update settings.ini (preserving comments and untouched options)
         Directory.CreateDirectory(TitleDataDir);

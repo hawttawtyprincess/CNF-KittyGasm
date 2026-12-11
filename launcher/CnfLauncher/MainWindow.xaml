@@ -375,11 +375,18 @@
                                     <Border Height="1" Background="#1F2A3E" Margin="0,4,0,8"/>
 
                                     <WrapPanel HorizontalAlignment="Center">
-                                        <CheckBox x:Name="SkipIntroCheck" Content="Skip 4K intro" Style="{StaticResource DarkCheckBox}" Margin="0,0,18,4"/>
-                                        <CheckBox x:Name="SharpTexCheck" Content="Crisp textures (-0.5)" Style="{StaticResource DarkCheckBox}" Margin="0,0,18,4"/>
-                                        <CheckBox x:Name="MotionBlurCheck" Content="Motion blur" Style="{StaticResource DarkCheckBox}" Margin="0,0,18,4"/>
-                                        <CheckBox x:Name="NeuralCheck" Content="DLSS5NR" Style="{StaticResource DarkCheckBox}" Margin="0,0,0,4" Checked="NeuralCheck_Checked"
+                                        <CheckBox x:Name="SkipIntroCheck" Content="Skip 4K intro" Style="{StaticResource DarkCheckBox}" Margin="0,0,10,4" VerticalAlignment="Center"/>
+                                        <CheckBox x:Name="SharpTexCheck" Content="Crisp textures (-0.5)" Style="{StaticResource DarkCheckBox}" Margin="0,0,10,4" VerticalAlignment="Center"/>
+                                        <CheckBox x:Name="MotionBlurCheck" Content="Motion blur" Style="{StaticResource DarkCheckBox}" Margin="0,0,10,4" VerticalAlignment="Center"/>
+                                        <CheckBox x:Name="NeuralCheck" Content="DLSS5NR" Style="{StaticResource DarkCheckBox}" Margin="0,0,6,4" VerticalAlignment="Center" Checked="NeuralCheck_Checked"
                                                   ToolTip="DLSS 5's neural rendering model on the frame before FSR upscaling (DLSSNR-AMD, ACO Mode). Needs an FSR upscaler mode. Settings: bin\dlssnr\dlssnr-amd.ini"/>
+                                        <ComboBox x:Name="NrScaleBox" Style="{StaticResource DarkComboBox}" Width="64" Height="24" Padding="6,2" FontSize="12" Margin="0,0,0,4" VerticalAlignment="Center"
+                                                  ToolTip="DLSS 5 scale: the size its network works at (WorkingScale). Lower is faster and needs less video memory; the effect is softer.">
+                                            <ComboBoxItem Tag="0.25" Content="25%"/>
+                                            <ComboBoxItem Tag="0.5" Content="50%"/>
+                                            <ComboBoxItem Tag="0.75" Content="75%"/>
+                                            <ComboBoxItem Tag="1" Content="100%"/>
+                                        </ComboBox>
                                     </WrapPanel>
                                 </StackPanel>
 
