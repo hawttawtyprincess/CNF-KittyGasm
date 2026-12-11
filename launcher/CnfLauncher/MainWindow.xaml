@@ -378,8 +378,8 @@
                                         <CheckBox x:Name="SkipIntroCheck" Content="Skip 4K intro" Style="{StaticResource DarkCheckBox}" Margin="0,0,10,4" VerticalAlignment="Center"/>
                                         <CheckBox x:Name="SharpTexCheck" Content="Crisp textures (-0.5)" Style="{StaticResource DarkCheckBox}" Margin="0,0,10,4" VerticalAlignment="Center"/>
                                         <CheckBox x:Name="MotionBlurCheck" Content="Motion blur" Style="{StaticResource DarkCheckBox}" Margin="0,0,10,4" VerticalAlignment="Center"/>
-                                        <CheckBox x:Name="NeuralCheck" Content="DLSS5NR" Style="{StaticResource DarkCheckBox}" Margin="0,0,6,4" VerticalAlignment="Center" Checked="NeuralCheck_Checked"
-                                                  ToolTip="DLSS 5's neural rendering model on the frame before FSR upscaling (DLSSNR-AMD, ACO Mode). Needs an FSR upscaler mode. Settings: bin\dlssnr\dlssnr-amd.ini"/>
+                                        <CheckBox x:Name="NeuralCheck" Content="DLSS5NR" Style="{StaticResource DarkCheckBox}" Margin="0,0,6,4" VerticalAlignment="Center" Checked="NeuralCheck_Checked" Unchecked="NeuralCheck_Unchecked"
+                                                  ToolTip="DLSS 5's neural rendering model on the frame before FSR upscaling (DLSSNR-AMD, ACO Mode). Checking downloads the AMD program if missing; then download and inject nvngx_dlssnr.dll below."/>
                                         <ComboBox x:Name="NrScaleBox" Style="{StaticResource DarkComboBox}" Width="64" Height="24" Padding="6,2" FontSize="12" Margin="0,0,0,4" VerticalAlignment="Center"
                                                   ToolTip="DLSS 5 scale: the size its network works at (WorkingScale). Lower is faster and needs less video memory; the effect is softer.">
                                             <ComboBoxItem Tag="0.25" Content="25%"/>
@@ -388,6 +388,37 @@
                                             <ComboBoxItem Tag="1" Content="100%"/>
                                         </ComboBox>
                                     </WrapPanel>
+
+                                    <!-- DLSS 5 Runtime controls (shown when DLSS5NR is checked) -->
+                                    <StackPanel x:Name="NrRuntimeBar"
+                                                Orientation="Horizontal"
+                                                HorizontalAlignment="Center"
+                                                VerticalAlignment="Center"
+                                                Margin="0,3,0,0"
+                                                Visibility="Collapsed">
+                                        <TextBlock x:Name="NrModelBadge"
+                                                   Text="⚠ Runtime needed"
+                                                   FontSize="10.5"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="#FDE047"
+                                                   VerticalAlignment="Center"
+                                                   Margin="0,0,8,0"/>
+                                        <Button x:Name="NrDownloadRuntimeButton"
+                                                Content="⬇ Download Runtime"
+                                                Padding="9,3"
+                                                FontSize="11"
+                                                Margin="0,0,6,0"
+                                                Style="{StaticResource SecondaryButton}"
+                                                ToolTip="Download nvngx_dlssnr.dll into nvidia-dlss\ so it can be injected for DLSS 5"
+                                                Click="NrDownloadRuntimeButton_Click"/>
+                                        <Button x:Name="NrInjectRuntimeButton"
+                                                Content="Find &amp; Inject Runtime"
+                                                Padding="9,3"
+                                                FontSize="11"
+                                                Style="{StaticResource SecondaryButton}"
+                                                ToolTip="Locate nvngx_dlssnr.dll and extract/inject the DLSS 5 model into bin\dlssnr\dlssnr-amd"
+                                                Click="NrInjectRuntimeButton_Click"/>
+                                    </StackPanel>
                                 </StackPanel>
 
                                 <!-- Status line -->

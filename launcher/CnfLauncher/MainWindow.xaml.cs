@@ -36,6 +36,7 @@ public partial class MainWindow : Window
     private bool _loading;
     private bool _running;
     private bool _updating;
+    private bool _nrBusy;
     private int? _lastCrashExitCode;
     private ReleaseInfo? _availableUpdate;
     private HardwareProfile? _hardware;
@@ -299,6 +300,7 @@ public partial class MainWindow : Window
             NeuralCheck.IsEnabled = true;
             SelectTag(NrScaleBox, NrScaleTag(ReadNrWorkingScale()), "1");
             NrScaleBox.IsEnabled = true;
+            RefreshNrControls();
 
             var exp = Get(s, "exposure", "default");
             if (exp == "0" || exp == "0.0") exp = "default";
@@ -538,31 +540,115 @@ public partial class MainWindow : Window
     private static bool NrModelPresent() =>
         File.Exists(Path.Combine(NrData, "dlssnr-small.bin")) || File.Exists(Path.Combine(NrData, "dlssnr.bin"));
 
+    /// <summary>Updates visibility, status badge, and enabled state of the DLSS 5 runtime buttons.</summary>
+    private void RefreshNrControls()
+    {
+        if (NrRuntimeBar == null) return;
+        var checkedOn = NeuralCheck.IsChecked == true;
+        NrRuntimeBar.Visibility = checkedOn ? Visibility.Visible : Visibility.Collapsed;
+        var busy = _nrBusy || _running;
+        NrDownloadRuntimeButton.IsEnabled = !busy;
+        NrInjectRuntimeButton.IsEnabled = !busy;
+        if (!checkedOn) return;
+
+        if (NrModelPresent())
+        {
+            NrModelBadge.Foreground = (Brush)FindResource("AccentGreen");
+            NrModelBadge.Text = "✓ Model ready";
+        }
+        else if (File.Exists(NrLibraries.RuntimePath(CnfRoot)))
+        {
+            NrModelBadge.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#93C5FD"));
+            NrModelBadge.Text = "Runtime ready — inject";
+        }
+        else
+        {
+            NrModelBadge.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#FDE047"));
+            NrModelBadge.Text = "⚠ Runtime needed";
+        }
+    }
+
     private async void NeuralCheck_Checked(object sender, RoutedEventArgs e)
     {
         if (_loading) return;
-        if (!await EnsureNrFilesAsync() || !await EnsureNrModelAsync()) NeuralCheck.IsChecked = false;
+        RefreshNrControls();
+        if (!await EnsureNrFilesAsync())
+        {
+            NeuralCheck.IsChecked = false;
+            RefreshNrControls();
+            return;
+        }
+        RefreshNrControls();
+        if (!NrModelPresent())
+        {
+            StatusText.Foreground = (Brush)FindResource("TextMuted");
+            StatusText.Text = File.Exists(NrLibraries.RuntimePath(CnfRoot))
+                ? "DLSS 5 program ready — click Find & Inject Runtime to set up the model."
+                : "DLSS 5 program ready — click Download Runtime, then Find & Inject Runtime.";
+        }
+    }
+
+    private void NeuralCheck_Unchecked(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        RefreshNrControls();
+    }
+
+    private async void NrDownloadRuntimeButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_nrBusy || _running) return;
+        _nrBusy = true;
+        NeuralCheck.IsEnabled = false;
+        PlayButton.IsEnabled = false;
+        RefreshNrControls();
+        StatusText.Foreground = (Brush)FindResource("TextMuted");
+        StatusText.Text = $"Downloading {NrLibraries.RuntimeFileName}…";
+        try
+        {
+            var progress = new Progress<string>(msg => StatusText.Text = msg);
+            var saved = await NrLibraries.DownloadRuntimeAsync(CnfRoot, progress);
+            StatusText.Foreground = (Brush)FindResource("AccentGreen");
+            StatusText.Text = $"✓ Downloaded {Path.GetFileName(saved)} — click Find & Inject Runtime.";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#FB7185"));
+            StatusText.Text = "✕ Runtime download failed: " + ex.Message.Split('\n')[0];
+        }
+        finally
+        {
+            _nrBusy = false;
+            NeuralCheck.IsEnabled = true;
+            RefreshNrControls();
+            if (!_running) RefreshGameStatus();
+        }
+    }
+
+    private async void NrInjectRuntimeButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_nrBusy || _running) return;
+        if (!await EnsureNrFilesAsync()) return;
+        await InjectNrModelFromDialogAsync();
+        RefreshNrControls();
     }
 
     /// <summary>
-    /// DLSS 5 on without its files (an update from v1.x brings only larp and the launcher): offers to download
-    /// them from this project's GitHub release, checked before use. True when bin\dlssnr\kgnr.dll is there.
+    /// DLSS 5 on without its program files (an update from v1.x brings only larp and the launcher): downloads
+    /// them from this project's GitHub release, checked against SHA-256 before use. True when bin\dlssnr\kgnr.dll is there.
     /// </summary>
     private async Task<bool> EnsureNrFilesAsync()
     {
-        if (File.Exists(NrDll)) return true;
-        var answer = MessageBox.Show(
-            $"DLSS 5 for AMD isn't installed yet. Download it now? ({NrLibraries.DownloadSize}, DLSSNR-AMD with ACO Mode, MIT licence, from KittyGasm's own GitHub release, checked before use)\n\n" +
-            "It needs an AMD Radeon RX 9000 series card. No NVIDIA file is included: next you pick nvngx_dlssnr.dll from a DLSS 5 game you own.",
-            "KittyGasm — DLSS 5", MessageBoxButton.YesNo, MessageBoxImage.Question);
-        if (answer != MessageBoxResult.Yes) return false;
+        if (File.Exists(NrDll) && File.Exists(NrExtractor)) return true;
+        if (_nrBusy) return false;
+        _nrBusy = true;
         NeuralCheck.IsEnabled = false;
         PlayButton.IsEnabled = false;
+        RefreshNrControls();
         StatusText.Foreground = (Brush)FindResource("TextMuted");
-        StatusText.Text = "Downloading DLSS 5 for AMD from KittyGasm's GitHub… 0%";
+        StatusText.Text = $"Downloading DLSS 5 for AMD ({NrLibraries.DownloadSize})… 0%";
         try
         {
-            var progress = new Progress<int>(p => StatusText.Text = $"Downloading DLSS 5 for AMD from KittyGasm's GitHub… {p}%");
+            var progress = new Progress<int>(p => StatusText.Text = $"Downloading DLSS 5 for AMD ({NrLibraries.DownloadSize})… {p}%");
             await NrLibraries.DownloadAsync(CnfRoot, progress);
             StatusText.Foreground = (Brush)FindResource("AccentGreen");
             StatusText.Text = "✓ DLSS 5 for AMD installed — checked against the release's file.";
@@ -576,34 +662,44 @@ public partial class MainWindow : Window
         }
         finally
         {
+            _nrBusy = false;
             NeuralCheck.IsEnabled = true;
+            RefreshNrControls();
             if (!_running) RefreshGameStatus();
         }
     }
 
     /// <summary>
-    /// DLSS 5 on without its model: asks for a DLSS 5 game's nvngx_dlssnr.dll and makes the model from it
-    /// (bin\dlssnr\dlssnr-amd), which larp's network then loads. True when the model is there.
+    /// Ensures DLSS 5's extracted model is present before launch; if missing, asks the user to locate nvngx_dlssnr.dll.
     /// </summary>
     private async Task<bool> EnsureNrModelAsync()
     {
         if (NrModelPresent()) return true;
+        return await InjectNrModelFromDialogAsync();
+    }
+
+    /// <summary>
+    /// Prompts for nvngx_dlssnr.dll (pre-selecting nvidia-dlss\nvngx_dlssnr.dll when downloaded) and runs the
+    /// extractor to build the model in bin\dlssnr\dlssnr-amd. True when the model is ready.
+    /// </summary>
+    private async Task<bool> InjectNrModelFromDialogAsync()
+    {
         if (!File.Exists(NrExtractor))
         {
-            MessageBox.Show("DLSS 5's model is missing, and so is the tool that makes it:\n" + NrExtractor,
+            MessageBox.Show("DLSS 5's model extractor is missing:\n" + NrExtractor,
                 "CNF-KittyGasm — DLSS 5", MessageBoxButton.OK, MessageBoxImage.Warning);
             return false;
         }
         var dialog = new Microsoft.Win32.OpenFileDialog
         {
-            Title = "DLSS 5 Neural Rendering: pick nvngx_dlssnr.dll from a DLSS 5 game (for example War Thunder's win64 folder)",
+            Title = "DLSS 5 Neural Rendering: select nvngx_dlssnr.dll to inject",
             Filter = "DLSS 5 Neural Rendering (nvngx_dlssnr.dll)|nvngx_dlssnr.dll|DLL files (*.dll)|*.dll",
             CheckFileExists = true,
         };
         foreach (var guess in new[]
                  {
-                     @"C:\Program Files (x86)\Steam\steamapps\common\War Thunder\win64",
                      Path.Combine(CnfRoot, "nvidia-dlss"),
+                     @"C:\Program Files (x86)\Steam\steamapps\common\War Thunder\win64",
                  })
         {
             if (File.Exists(Path.Combine(guess, "nvngx_dlssnr.dll"))) { dialog.InitialDirectory = guess; dialog.FileName = "nvngx_dlssnr.dll"; break; }
@@ -611,8 +707,12 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) != true) return false;
 
         var previous = StatusText.Text;
-        StatusText.Text = "Setting up DLSS 5 from " + dialog.FileName + "…";
+        StatusText.Foreground = (Brush)FindResource("TextMuted");
+        StatusText.Text = "Injecting DLSS 5 runtime from " + Path.GetFileName(dialog.FileName) + "…";
+        _nrBusy = true;
         NeuralCheck.IsEnabled = false;
+        PlayButton.IsEnabled = false;
+        RefreshNrControls();
         string output;
         int code;
         try
@@ -641,17 +741,22 @@ public partial class MainWindow : Window
         }
         finally
         {
+            _nrBusy = false;
             NeuralCheck.IsEnabled = true;
+            RefreshNrControls();
+            if (!_running) RefreshGameStatus();
         }
         if (code == 0 && NrModelPresent())
         {
-            StatusText.Text = "✓ DLSS 5 Neural Rendering set up from " + dialog.FileName;
+            StatusText.Foreground = (Brush)FindResource("AccentGreen");
+            StatusText.Text = "✓ DLSS 5 runtime injected from " + dialog.FileName;
+            RefreshNrControls();
             return true;
         }
         StatusText.Text = previous;
         var lines = output.Split('\n');
         MessageBox.Show("That file could not be used for DLSS 5:\n\n" + string.Join("\n", lines.Skip(Math.Max(0, lines.Length - 8))) +
-                        "\n\nPick nvngx_dlssnr.dll from a game that has DLSS 5 (version 310.8 or 310.9.16).",
+                        "\n\nPick nvngx_dlssnr.dll (version 310.8 or 310.9.16), or click Download Runtime first.",
             "CNF-KittyGasm — DLSS 5", MessageBoxButton.OK, MessageBoxImage.Warning);
         return false;
     }
@@ -813,7 +918,7 @@ public partial class MainWindow : Window
             text = SetPsEnv(text, "LARP_DSTORAGE_PRIORITY", dsPrio);
             text = SetPsEnv(text, "LARP_ANTILAG2", SelectedTag(AntiLagBox) == "1" ? "1" : "0");
             text = SetPsEnv(text, "LARP_XESS_FG", XessMultiplier());
-            text = SetPsEnv(text, "LARP_NR", NeuralCheck.IsChecked == true && File.Exists(NrDll) ? NrDll : "");
+            text = SetPsEnv(text, "LARP_NR", NeuralCheck.IsChecked == true && File.Exists(NrDll) && NrModelPresent() ? NrDll : "");
             // Earlier releases' 500 and 800 kept drawn pipelines become 1500 (an update keeps the old launch.ps1).
             if (ReadPsEnv(text, "LARP_KEEP_DRAWN_PIPELINES") is "500" or "800") text = SetPsEnv(text, "LARP_KEEP_DRAWN_PIPELINES", "1500");
             // Past 2x off Intel's cards Intel's own checks are patched in memory (LARP_XESS_UNLOCK): only then.
@@ -969,6 +1074,7 @@ public partial class MainWindow : Window
         AutoConfigButton.IsEnabled = false;
         PlayButton.Content = "Running GTA VI…";
         RefreshFsrNotice();
+        RefreshNrControls();
         StatusText.Foreground = (Brush)FindResource("TextMuted");
         StatusText.Text = IsPipelineCacheCold(out var cachedPipelines)
             ? $"Game is running. Building the shader cache with all CPU cores ({cachedPipelines:N0} of ~{WarmPipelineCount:N0} pipelines) — the first runs stutter more."
