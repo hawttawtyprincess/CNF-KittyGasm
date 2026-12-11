@@ -399,20 +399,20 @@
 
                                     <Border Height="1" Background="#1F2A3E" Margin="0,4,0,8"/>
 
-                                    <WrapPanel HorizontalAlignment="Center">
-                                        <CheckBox x:Name="SkipIntroCheck" Content="Skip 4K intro" Style="{StaticResource DarkCheckBox}" Margin="0,0,8,4" VerticalAlignment="Center"/>
-                                        <CheckBox x:Name="SharpTexCheck" Content="Crisp textures (-0.5)" Style="{StaticResource DarkCheckBox}" Margin="0,0,8,4" VerticalAlignment="Center"/>
-                                        <CheckBox x:Name="MotionBlurCheck" Content="Motion blur" Style="{StaticResource DarkCheckBox}" Margin="0,0,8,4" VerticalAlignment="Center"/>
-                                        <CheckBox x:Name="NeuralCheck" Content="DLSS5NR" Style="{StaticResource DarkCheckBox}" Margin="0,0,5,4" VerticalAlignment="Center" Checked="NeuralCheck_Checked" Unchecked="NeuralCheck_Unchecked"
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,4">
+                                        <CheckBox x:Name="SkipIntroCheck" Content="Skip 4K intro" Style="{StaticResource DarkCheckBox}" FontSize="12" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                                        <CheckBox x:Name="SharpTexCheck" Content="Crisp textures (-0.5)" Style="{StaticResource DarkCheckBox}" FontSize="12" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                                        <CheckBox x:Name="MotionBlurCheck" Content="Motion blur" Style="{StaticResource DarkCheckBox}" FontSize="12" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                                        <CheckBox x:Name="NeuralCheck" Content="DLSS5NR" Style="{StaticResource DarkCheckBox}" FontSize="12" Margin="0,0,6,0" VerticalAlignment="Center" Checked="NeuralCheck_Checked" Unchecked="NeuralCheck_Unchecked"
                                                   ToolTip="DLSS 5's neural rendering model on the frame before FSR upscaling (DLSSNR-AMD, ACO Mode). Checking downloads the AMD program if missing; then download and inject nvngx_dlssnr.dll below."/>
-                                        <ComboBox x:Name="NrScaleBox" Style="{StaticResource DarkComboBox}" Width="76" Height="24" Padding="6,2" FontSize="12" Margin="0,0,0,4" VerticalAlignment="Center"
+                                        <ComboBox x:Name="NrScaleBox" Style="{StaticResource CompactDarkComboBox}" Width="62" VerticalAlignment="Center"
                                                   ToolTip="DLSS 5 scale: the size its network works at (WorkingScale). Lower is faster and needs less video memory; the effect is softer.">
                                             <ComboBoxItem Tag="0.25" Content="25%"/>
                                             <ComboBoxItem Tag="0.5" Content="50%"/>
                                             <ComboBoxItem Tag="0.75" Content="75%"/>
                                             <ComboBoxItem Tag="1" Content="100%"/>
                                         </ComboBox>
-                                    </WrapPanel>
+                                    </StackPanel>
 
                                     <!-- DLSS 5 Runtime controls (shown when DLSS5NR is checked) -->
                                     <StackPanel x:Name="NrRuntimeBar"
