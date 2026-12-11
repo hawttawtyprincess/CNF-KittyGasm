@@ -2270,15 +2270,26 @@ impl Shadow {
     fn uploaded_copy(object: Arc<crate::bufobj::Object>, committed: bool) -> Option<Shadow> {
         let (start, len) = (object.start as u64, object.len as u64);
         let size = len.next_multiple_of(1 << 16);
+        let host = host()?;
         // One way for each kind of copy (merge of upstream amd-v1.3.0): with `LARP_COPY_SLAB=1`
         // (KittyGasm, #604) a copy that need not start zeroed is placed in a shared 64 MiB heap;
         // otherwise, and for the zeroed ones (`committed`), upstream's packed 256 KiB heaps on a
-        // card short of memory (`crate::copyheaps`, made zeroed), else a committed buffer.
+        // card short of memory (`crate::copyheaps`, made zeroed), else one of 1 MiB or less at a
+        // range of a heap never placed before (`crate::ownedslab`, larp #5400: zeroed as a
+        // committed buffer is), else a committed buffer.
+        let mut slab = None;
         let buffer = if !committed && crate::copyslab::on() {
-            host()?.uav_buffer_copy(size)?
+            host.uav_buffer_copy(size)?
         } else {
-            crate::copyheaps::buffer(size, |heap, offset| host()?.uav_buffer_from(heap, offset, size))
-                .or_else(|| host()?.uav_buffer(crate::hostmem::Pool::Copies, size))?
+            crate::copyheaps::buffer(size, |heap, offset| host.uav_buffer_from(heap, offset, size))
+                .or_else(|| {
+                    let (heap, offset, placed) = crate::ownedslab::place(size)?;
+                    let buffer = host.uav_buffer_from(&heap, offset, size).filter(|buffer| crate::poolheap::hold(buffer, &heap))?;
+                    crate::host::note_buffer("unordered access, placed with other copies", &buffer, size);
+                    slab = Some(placed);
+                    Some(buffer)
+                })
+                .or_else(|| host.uav_buffer(crate::hostmem::Pool::Copies, size))?
         };
         crate::host::name(&buffer, || format!("buffer object {start:#x}+{len:#x}, uploaded"));
         // SAFETY: a live buffer.
@@ -2287,6 +2298,7 @@ impl Shadow {
         *shadow.watched.get_mut() = NOT_WATCHED;
         shadow.owned = true;
         shadow.uploaded = Some(object);
+        shadow.slab = slab;
         UPLOADED_LIVE[0].fetch_add(1, Ordering::Relaxed);
         UPLOADED_LIVE[1].fetch_add(size, Ordering::Relaxed);
         Some(shadow)
@@ -4769,9 +4781,26 @@ fn fed_for(start: u64, len: u64, from: u64, to: u64) -> Option<Arc<Shadow>> {
 /// 256 bytes fit; shaders write some buffers, so not upload memory), and,
 /// for a big one with `cards`, a buffer in the card's memory that shaders
 /// see, the one in the PC's memory then the CPU's side ([`card_for`]).
+/// One of 1 MiB or less is placed at a range never placed before of a heap
+/// shared with other such copies (`crate::ownedslab`, larp #5400), so it
+/// starts zeroed as a committed buffer did: a committed buffer made here,
+/// on the thread that binds a view of it, took about half a millisecond to
+/// several, and an aim's streaming burst makes hundreds in a frame.
 fn mirrored(start: u64, len: u64) -> Option<Shadow> {
     let size = len.next_multiple_of(1 << 16);
-    let (buffer, data) = host()?.shared_buffer(crate::hostmem::Pool::Copies, size)?;
+    let host = host()?;
+    let mut slab = None;
+    let placed = crate::ownedslab::place_shared(size).and_then(|(heap, offset, placed)| {
+        let (buffer, data) =
+            host.shared_buffer_from(&heap, offset, size).filter(|(buffer, _)| crate::poolheap::hold(buffer, &heap))?;
+        crate::host::note_buffer("shared, placed with other copies", &buffer, size);
+        slab = Some(placed);
+        Some((buffer, data))
+    });
+    let (buffer, data) = match placed {
+        Some(made) => made,
+        None => host.shared_buffer(crate::hostmem::Pool::Copies, size)?,
+    };
     crate::host::name(&buffer, || format!("title buffer {start:#x}+{len:#x}"));
     let (buffer, card) = match card_for(size) {
         Some(on_card) => {
@@ -4796,6 +4825,7 @@ fn mirrored(start: u64, len: u64) -> Option<Shadow> {
         tracing::trace!(start = format_args!("{start:#x}"), len, "host copy: a buffer's made");
     }
     let mut shadow = Shadow::new(buffer, data, gpu, start, len);
+    shadow.slab = slab;
     // A small one in the PC's memory alone: counted alive until its drop.
     if card.is_none() && size < CARD_LEAST {
         SMALL[0].fetch_add(1, Ordering::Relaxed);
