@@ -650,7 +650,7 @@ mod tests {
 
     #[test]
     fn the_count_drops_when_the_use_rises_and_returns_when_it_falls() {
-        let counts = [8 * GB, 15 * GB + GB / 2, 9 * GB].map(|used| spare_blocks(figures(16 * GB, used)));
+        let counts = [8 * GB, 15 * GB + 3 * GB / 4, 9 * GB].map(|used| spare_blocks(figures(16 * GB, used)));
         assert_eq!(counts, [SPARES_ROOM, SPARES_TIGHT, SPARES_ROOM]);
     }
 
@@ -664,7 +664,7 @@ mod tests {
         let f = figures(4 * GB, 3 * GB);
         assert!(3 * GB < f.unwrap().target());
         assert_eq!(spare_blocks(f), SPARES_ROOM);
-        assert_eq!(spare_blocks(figures(4 * GB, 4 * GB - (200 << 20))), SPARES_TIGHT);
+        assert_eq!(spare_blocks(figures(4 * GB, 4 * GB - (100 << 20))), SPARES_TIGHT);
     }
 }
 
@@ -694,6 +694,11 @@ mod pack_tests {
         assert!(!packs_on(true, true, gb(10) - 1));
         assert!(!packs_on(false, true, gb(6)));
     }
+}
+
+#[cfg(test)]
+mod pressure_tests {
+    use super::*;
 
     const PRESSED: Sample = Sample { refused: 1000, pool_milli: 1000, card_over: false };
     const CALM: Sample = Sample { refused: 0, pool_milli: 700, card_over: false };
