@@ -200,6 +200,11 @@ fn registry() -> std::sync::MutexGuard<'static, Registry> {
 /// under [`SPARSE`]'s lock, read without it.
 static WORK_PENDING: AtomicBool = AtomicBool::new(false);
 
+/// Whether any sparse tile mappings or unmaps are queued for [`send`].
+pub(crate) fn pending() -> bool {
+    WORK_PENDING.load(Ordering::Acquire)
+}
+
 /// Earliest [`crate::host::now_us`] timestamp when [`send`] should next lock
 /// [`SPARSE`] to flush expired [`Registry::idle`] chunks (`u64::MAX` if empty).
 static NEXT_IDLE_US: AtomicU64 = AtomicU64::new(u64::MAX);

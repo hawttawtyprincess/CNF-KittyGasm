@@ -679,6 +679,21 @@ pub(crate) fn sent_at() -> Sending {
     SENT.take()
 }
 
+/// Marks a closed layer list that is queued in `PreludeSends` so
+/// [`layers_sent`] orders it ahead of title list 0.
+pub(crate) fn layer_prepend(list: &ID3D12GraphicsCommandList, queue: usize) {
+    if !on() {
+        return;
+    }
+    let at = list.as_raw() as usize;
+    LAYERS.with(|layers| {
+        if let Some(layer) = layers.borrow_mut().iter_mut().rev().find(|x| x.list == at && x.at.is_none()) {
+            layer.at = Some(0);
+            layer.queue = queue;
+        }
+    });
+}
+
 /// In a submission's preparing on host queue `queue`, once the lists of
 /// the layer's own that run before its title list of place `run` (in the
 /// order they run) are recorded: those not placed yet are placed there.

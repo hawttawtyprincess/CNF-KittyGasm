@@ -51,7 +51,7 @@
 //! flight landed or by which flip, and whether it carried the bytes the
 //! list was sent beside, or never within [`FOLLOW_FLIPS`] flips.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
@@ -202,8 +202,41 @@ struct Heap {
     /// Title memory `[start, end)`: the heap's title buffer.
     start: usize,
     end: usize,
+    /// Persistent CPU write-combined mapping when backed by a ReBAR
+    /// (`D3D12_HEAP_TYPE_GPU_UPLOAD`) heap; 0 when fed through staging + copy queue.
+    mapped: usize,
     /// Its copy, the fed heap (`Shadow::fed`), which holds the card buffer.
     shadow: Arc<Shadow>,
+}
+
+/// Whether the fed graphics heap uses a directly CPU-mapped ReBAR
+/// (`D3D12_HEAP_TYPE_GPU_UPLOAD`) buffer to bypass upload staging and the
+/// copy queue (`LARP_FED_REBAR`: default on; set `0`/`off` to fall back).
+pub(crate) fn rebar_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !std::env::var("LARP_FED_REBAR")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"));
+        #[cfg(feature = "diagnostics")]
+        let on = on && !check_on();
+        if !on {
+            tracing::info!("the fed graphics heap: direct ReBAR writes disabled (LARP_FED_REBAR=0), using copy queue");
+        }
+        on
+    })
+}
+
+/// Drains x86 write-combining buffers and orders prior CPU writes into a
+/// `D3D12_HEAP_TYPE_GPU_UPLOAD` buffer ahead of GPU queue submission.
+#[inline]
+fn wc_flush() {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: SSE2 `_mm_sfence` is guaranteed on all x86_64 CPUs.
+    unsafe {
+        std::arch::x86_64::_mm_sfence();
+    }
+    std::sync::atomic::fence(Ordering::Release);
 }
 
 /// What the feed holds, under one lock: an announcement takes its bytes and
@@ -283,7 +316,17 @@ pub(crate) fn trim_idle() {
 /// before): asked with no lock. Set once, under the feed's lock.
 static RANGE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
-/// Whether copies are queued (asked at every submission).
+/// Persistent CPU write-combined mapping of the fed heap when backed by ReBAR
+/// (`D3D12_HEAP_TYPE_GPU_UPLOAD`); 0 when fed through staging + copy queue.
+static MAPPED: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether direct ReBAR writes have been streamed since the last [`wc_flush`].
+static REBAR_DIRTY: AtomicBool = AtomicBool::new(false);
+
+/// Direct ReBAR write telemetry since the last report: flushes, writes, bytes.
+static REBAR_STATS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// Whether copies (or direct ReBAR writes awaiting flush) are queued.
 static QUEUED: AtomicBool = AtomicBool::new(false);
 
 /// Since the last frame line: per [`Event`], copies queued and their bytes;
@@ -385,21 +428,35 @@ impl Feed {
     /// with the lock let go. `Err`: the range needs upload memory not yet
     /// made, and nothing was taken or queued.
     fn queue(&mut self, start: usize, from: usize, to: usize, made: &mut Option<Made>) -> Result<(), Want> {
-        let len = (to - from) as u64;
+        let byte_len = to - from;
+        let len = byte_len as u64;
+        if let Some(mapped) = self.heap.as_ref().map(|h| h.mapped).filter(|&m| m != 0) {
+            // SAFETY: `mapped` points to the ReBAR-mapped fed heap; `[from, to)`
+            // lies inside `[heap.start, heap.end)`.
+            let dst = unsafe { (mapped as *mut u8).add(from - start) };
+            take(from, dst, byte_len);
+            REBAR_STATS[1].fetch_add(1, Ordering::Relaxed);
+            REBAR_STATS[2].fetch_add(len, Ordering::Relaxed);
+            REBAR_DIRTY.store(true, Ordering::Release);
+            if !QUEUED.load(Ordering::Relaxed) {
+                QUEUED.store(true, Ordering::Release);
+            }
+            return Ok(());
+        }
         let Piece { buffer, offset, data, arena } = self.staging.cut_from(len, made)?;
         // With the check: taken into the model, and from there into the
         // upload memory (write-combined: not read back).
         #[cfg(feature = "diagnostics")]
         if let Some(model) = &mut self.model {
             let beside = &mut model[from - start..to - start];
-            take(from, beside.as_mut_ptr(), to - from);
-            // SAFETY: `data` is mapped upload memory of `to - from` bytes,
+            take(from, beside.as_mut_ptr(), byte_len);
+            // SAFETY: `data` is mapped upload memory of `byte_len` bytes,
             // apart from the model.
-            unsafe { std::ptr::copy_nonoverlapping(beside.as_ptr(), data, to - from) };
+            unsafe { std::ptr::copy_nonoverlapping(beside.as_ptr(), data, byte_len) };
             self.push_queued(buffer, offset, arena, (from - start) as u64, len);
             return Ok(());
         }
-        take(from, data, to - from);
+        take(from, data, byte_len);
         self.push_queued(buffer, offset, arena, (from - start) as u64, len);
         Ok(())
     }
@@ -420,9 +477,15 @@ fn no_upload_memory() {
 /// what was made is dropped with the lock let go. False if no upload memory
 /// could be had for it (the heap is then not fed), or if another fill came
 /// first.
+#[allow(dead_code)]
 pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
+    fill_mapped(shadow, std::ptr::null_mut())
+}
+
+pub(crate) fn fill_mapped(shadow: &Arc<Shadow>, mapped: *mut u8) -> bool {
     let (start, len) = shadow.span();
     let (start, end) = (start as usize, (start + len) as usize);
+    let mapped_addr = mapped as usize;
     let mut made: Option<Made> = None;
     loop {
         let mut feed = feed();
@@ -430,6 +493,27 @@ pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
             drop(feed);
             drop(made);
             return false;
+        }
+        if mapped_addr != 0 {
+            // Direct ReBAR initial fill: stream straight into the GPU_UPLOAD mapping
+            // and fence before publishing `RANGE`, bypassing upload staging completely.
+            take(start, mapped, end - start);
+            wc_flush();
+            REBAR_STATS[0].fetch_add(1, Ordering::Relaxed);
+            REBAR_STATS[1].fetch_add(1, Ordering::Relaxed);
+            REBAR_STATS[2].fetch_add(len, Ordering::Relaxed);
+            feed.heap = Some(Heap { start, end, mapped: mapped_addr, shadow: shadow.clone() });
+            MAPPED.store(mapped_addr, Ordering::Release);
+            let _ = FED.set(shadow.clone());
+            RANGE[0].store(start as u64, Ordering::Release);
+            RANGE[1].store(end as u64, Ordering::Release);
+            drop(feed);
+            drop(made);
+            tracing::info!(
+                "the title's graphics heap {start:#x}+{len:#x}: one ReBAR GPU_UPLOAD buffer in the card's memory, \
+                 written directly on CPU (LARP_FED_REBAR); staging and copy queue bypassed"
+            );
+            return true;
         }
         #[cfg(feature = "diagnostics")]
         if check_on() {
@@ -460,7 +544,7 @@ pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
                  each list's submission over the ranges its binds read"
             );
         }
-        feed.heap = Some(Heap { start, end, shadow: shadow.clone() });
+        feed.heap = Some(Heap { start, end, mapped: 0, shadow: shadow.clone() });
         // (Before the range: a caller that finds the range finds the copy.)
         let _ = FED.set(shadow.clone());
         RANGE[0].store(start as u64, Ordering::Release);
@@ -1675,6 +1759,17 @@ pub(crate) fn line(frames: f64) {
         n(c[HELD_US]),
         n(c[FAULTED]),
     );
+    if MAPPED.load(Ordering::Acquire) != 0 {
+        let [flushes, writes, bytes] = REBAR_STATS.each_ref().map(|v| v.swap(0, Ordering::Relaxed));
+        if flushes != 0 || writes != 0 {
+            tracing::debug!(
+                "the fed graphics heap ReBAR direct writes per frame: {:.1} flushes, {:.1} writes ({:.2} MB)",
+                n(flushes),
+                n(writes),
+                mb(bytes),
+            );
+        }
+    }
     lie_line(frames);
 }
 
@@ -1766,9 +1861,28 @@ fn take_queued_pieces<T>(
     }
 }
 
+/// Flushes any pending direct ReBAR writes under the feed lock so every
+/// in-progress announcement completes and its write-combining buffer drains
+/// before `ExecuteCommandLists`.
+fn flush_rebar_if_active() -> bool {
+    if MAPPED.load(Ordering::Acquire) == 0 {
+        return false;
+    }
+    let _guard = feed();
+    QUEUED.store(false, Ordering::Release);
+    if REBAR_DIRTY.swap(false, Ordering::AcqRel) {
+        wc_flush();
+        REBAR_STATS[0].fetch_add(1, Ordering::Relaxed);
+    }
+    true
+}
+
 /// Drains queued fed-heap copies for submission `number` so `Host::submit`
 /// can batch them with disjoint `small_send` copies in one `copy_send` call.
 pub(crate) fn take_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)> {
+    if flush_rebar_if_active() {
+        return None;
+    }
     let (queued, buffer) = {
         let mut feed = feed();
         QUEUED.store(false, Ordering::Release);
@@ -1791,6 +1905,9 @@ pub(crate) fn take_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)
 /// pieces taken by `number`. The submission's queue goes behind them where
 /// its lists are sent (`Host::behind_copies`).
 pub(crate) fn send(host: &crate::host::Host, number: u64) {
+    if flush_rebar_if_active() {
+        return;
+    }
     let (queued, buffer) = {
         let mut feed = feed();
         QUEUED.store(false, Ordering::Release);

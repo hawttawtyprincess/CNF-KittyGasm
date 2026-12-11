@@ -78,6 +78,9 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_TEX_BLOCK_MB",
     "LARP_WINDOW_MAPPED_MB",
     "LARP_PLACE_CAP_70",
+    "LARP_FED_REBAR",
+    "LARP_INLINE_COPIES",
+    "LARP_COALESCE_SENDS",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
