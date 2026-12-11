@@ -2609,10 +2609,33 @@ pub(crate) fn handle_sent(handle: u64, hosted: &Arc<Hosted>) {
     }
 }
 
-/// The title slots whose host slot shows a texture of the entry at
-/// `address` (a mip handle's, `crate::mips`).
-pub(crate) fn slots_showing(address: u64) -> Vec<u64> {
-    with_registry(|r| r.by_address.get(&address).map(|v| v.iter().map(|(h, _)| *h).collect()).unwrap_or_default())
+/// The title slots whose host slot shows a texture of the entries at
+/// `addresses` (mip handles', `crate::mips`), each once, in first-seen
+/// order, under one hold of the registry (larp #5399: a burst's send held
+/// it once per handle).
+pub(crate) fn slots_showing(addresses: &[u64]) -> Vec<u64> {
+    if addresses.is_empty() {
+        return Vec::new();
+    }
+    with_registry(|r| showing_any(addresses, &r.by_address))
+}
+
+/// [`slots_showing`]'s gathering over `by_address`.
+fn showing_any<T>(addresses: &[u64], by_address: &BTreeMap<u64, Vec<(u64, T)>>) -> Vec<u64> {
+    let mut seen_addresses = crate::host::FastSet::default();
+    let mut seen_slots = crate::host::FastSet::default();
+    let mut slots = Vec::new();
+    for &address in addresses {
+        if !seen_addresses.insert(address) {
+            continue;
+        }
+        for &(slot, _) in by_address.get(&address).into_iter().flatten() {
+            if seen_slots.insert(slot) {
+                slots.push(slot);
+            }
+        }
+    }
+    slots
 }
 
 /// `len` bytes of the upload memory the registry's copies are cut from: the
@@ -4965,5 +4988,24 @@ pub mod mips {
                  levels; last events (+n load to n levels, -n drop, =n no change, ?n asked, @frame) {history}"
             );
         }
+    }
+}
+
+
+#[cfg(test)]
+mod slots_showing_tests {
+    use std::collections::BTreeMap;
+
+    use super::showing_any;
+
+    #[test]
+    fn each_slot_once_across_handles_in_first_seen_order() {
+        let mut by_address: BTreeMap<u64, Vec<(u64, ())>> = BTreeMap::new();
+        by_address.insert(0x1000, vec![(11, ()), (12, ())]);
+        by_address.insert(0x2000, vec![(12, ()), (13, ())]);
+        by_address.insert(0x3000, vec![(14, ())]);
+        // 0x1000 named twice, slot 12 shown by two handles, 0x9999 by none.
+        assert_eq!(showing_any(&[0x1000, 0x9999, 0x2000, 0x1000], &by_address), vec![11, 12, 13]);
+        assert!(showing_any(&[], &by_address).is_empty());
     }
 }
