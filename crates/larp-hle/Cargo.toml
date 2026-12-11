@@ -73,6 +73,9 @@ windows = { workspace = true, features = [
 diagnostics = ["larp-gpu/diagnostics", "larp-loader/diagnostics"]
 # NVIDIA's Aftermath (`larp-gpu` `aftermath.rs`).
 aftermath = ["larp-gpu/aftermath"]
+# Profile-guided optimisation: only for a build made with `-C profile-generate`. The title ends
+# with TerminateProcess, which skips the profiler's exit hook, so the profile is written first.
+pgo-generate = []
 
 [lints]
 workspace = true
