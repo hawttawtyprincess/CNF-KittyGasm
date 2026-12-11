@@ -258,6 +258,8 @@
         "look.start.panel_small_detail.label": "Frame time and 1% low",
         "look.start.perf_overlay.about": "The size the performance panel shows at from the start. F9 goes through small, medium, large and off while playing.",
         "look.start.perf_overlay.label": "Performance panel at start (F9)",
+        "look.start.preload_threads.about": "Background shader/pipeline compile worker threads (LARP_PRELOAD_THREADS). Default is full burst (all logical CPU cores, up to 32). Lower to 4–10 if pipeline loading causes stutters, high temperatures, or instability. Takes effect at the next start.",
+        "look.start.preload_threads.label": "Pipeline compile threads",
         "look.start.prompts.about": "Which buttons the game shows: chosen by the controller connected (auto), Xbox, PlayStation or keyboard keys.",
         "look.start.prompts.label": "Button icons",
         "look.start.sensitivity.about": "How far the camera turns for the mouse’s movement (1 is the layer’s default).",

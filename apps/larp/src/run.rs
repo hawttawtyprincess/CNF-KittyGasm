@@ -887,7 +887,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let Ok(storage) = cfg.data_subdir(&format!("{:08X}/storage", title.id)) else { return (stream, card) };
     let settings = storage.with_file_name("settings.ini");
     let value = |key: &str| larp_hle::settings::menu_value(&settings, key);
-    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 19] = [
+    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 20] = [
         ("controls", "LARP_CONTROLS", |v| match v {
             "mnk" => Some("mnk"),
             "pad" => Some("pad"),
@@ -938,6 +938,16 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             "2" => Some("2"),
             "3" => Some("3"),
             "4" => Some("4"),
+            _ => None,
+        }),
+        ("preload_threads", "LARP_PRELOAD_THREADS", |v| match v {
+            "2" => Some("2"),
+            "4" => Some("4"),
+            "6" => Some("6"),
+            "8" => Some("8"),
+            "10" => Some("10"),
+            "12" => Some("12"),
+            "16" => Some("16"),
             _ => None,
         }),
         ("mfg_unlocker", "LARP_MFG_UNLOCKER", |v| (v == "1").then_some("1")),
@@ -992,8 +1002,10 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     ];
     for (key, var, to) in vars {
         let already_set = match std::env::var_os(var) {
-            // `launch.ps1` sets `LARP_XESS_FG='0'` by default; treat empty/`'0'` as unset so the F10 choice takes effect.
+            // `launch.ps1` writes `LARP_XESS_FG='0'` and `LARP_PRELOAD_THREADS=''` by default;
+            // treat those defaults as unset so the F10 menu choice can take effect.
             Some(v) if key == "xess_fg" => !v.is_empty() && v != "0",
+            Some(v) if key == "preload_threads" => !v.is_empty(),
             Some(_) => true,
             None => false,
         };

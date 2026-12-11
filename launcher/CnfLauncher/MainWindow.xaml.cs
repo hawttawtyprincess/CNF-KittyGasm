@@ -267,12 +267,14 @@ public partial class MainWindow : Window
             var controls = ReadPsEnv(launchText, "LARP_CONTROLS") ?? "auto";
             var skipIntro = (ReadPsEnv(launchText, "LARP_SKIP_INTRO") ?? "1") == "1";
             var dsWorkersRaw = ReadPsEnv(launchText, "LARP_DSTORAGE_WORKERS");
+            var preloadThreads = (ReadPsEnv(launchText, "LARP_PRELOAD_THREADS") ?? "").Trim();
             var antiLag = ReadPsEnv(launchText, "LARP_ANTILAG2") ?? "0";
 
             SelectTag(DisplayModeBox, displayMode, "borderless");
             SelectTag(ControlsBox, controls, "auto");
             SkipIntroCheck.IsChecked = skipIntro;
             SelectTag(StreamingBox, InferStreamingTag(dsWorkersRaw), "auto");
+            SelectTag(PipelineThreadsBox, preloadThreads, "");
             SelectTag(AntiLagBox, antiLag == "1" ? "1" : "0", "0");
 
             // Read settings.ini (safe console-stock fallbacks when keys are unset)
@@ -916,6 +918,7 @@ public partial class MainWindow : Window
             var (dsWorkers, dsPrio) = ResolveStreamingPreset(SelectedTag(StreamingBox));
             text = SetPsEnv(text, "LARP_DSTORAGE_WORKERS", dsWorkers);
             text = SetPsEnv(text, "LARP_DSTORAGE_PRIORITY", dsPrio);
+            text = SetPsEnv(text, "LARP_PRELOAD_THREADS", SelectedTag(PipelineThreadsBox));
             text = SetPsEnv(text, "LARP_ANTILAG2", SelectedTag(AntiLagBox) == "1" ? "1" : "0");
             text = SetPsEnv(text, "LARP_XESS_FG", XessMultiplier());
             text = SetPsEnv(text, "LARP_NR", NeuralCheck.IsChecked == true && File.Exists(NrDll) && NrModelPresent() ? NrDll : "");

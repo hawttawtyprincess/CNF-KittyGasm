@@ -352,24 +352,49 @@
                                             </ComboBox>
                                         </StackPanel>
 
-                                        <!-- Row 5 -->
-                                        <StackPanel Grid.Row="5" Grid.Column="0" Margin="0,0,0,6">
-                                            <TextBlock Text="STREAMING WORKERS (CPU)" Style="{StaticResource FieldLabel}"/>
-                                            <ComboBox x:Name="StreamingBox" Style="{StaticResource DarkComboBox}">
-                                                <ComboBoxItem Tag="auto" Content="Auto (CPU/4 — Recommended)"/>
-                                                <ComboBoxItem Tag="low" Content="Low (2 Workers — Lowest CPU)"/>
-                                                <ComboBoxItem Tag="high" Content="High (CPU/2 — Fast NVMe)"/>
-                                                <ComboBoxItem Tag="max" Content="Max (All Cores - 2)"/>
-                                            </ComboBox>
-                                        </StackPanel>
+                                        <!-- Row 5: 3-column CPU/latency row -->
+                                        <Grid Grid.Row="5" Grid.Column="0" Grid.ColumnSpan="3" Margin="0,0,0,6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="10"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="10"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
 
-                                        <StackPanel Grid.Row="5" Grid.Column="2" Margin="0,0,0,6">
-                                            <TextBlock Text="AMD RADEON ANTI-LAG 2" Style="{StaticResource FieldLabel}"/>
-                                            <ComboBox x:Name="AntiLagBox" Style="{StaticResource DarkComboBox}">
-                                                <ComboBoxItem Tag="0" Content="Off (Default)"/>
-                                                <ComboBoxItem Tag="1" Content="On (Lower Latency)"/>
-                                            </ComboBox>
-                                        </StackPanel>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="STREAMING WORKERS" Style="{StaticResource FieldLabel}"/>
+                                                <ComboBox x:Name="StreamingBox" Style="{StaticResource DarkComboBox}">
+                                                    <ComboBoxItem Tag="auto" Content="Auto (CPU/4)"/>
+                                                    <ComboBoxItem Tag="low" Content="Low (2 Workers)"/>
+                                                    <ComboBoxItem Tag="high" Content="High (CPU/2)"/>
+                                                    <ComboBoxItem Tag="max" Content="Max (All - 2)"/>
+                                                </ComboBox>
+                                            </StackPanel>
+
+                                            <StackPanel Grid.Column="2">
+                                                <TextBlock Text="PIPELINE THREADS" Style="{StaticResource FieldLabel}"/>
+                                                <ComboBox x:Name="PipelineThreadsBox" Style="{StaticResource DarkComboBox}"
+                                                          ToolTip="Shader/pipeline compile worker threads (LARP_PRELOAD_THREADS). Default is Full Burst (all logical cores). Lower to 4–10 if pipeline loading causes stutters, high CPU temps, or crashes.">
+                                                    <ComboBoxItem Tag="" Content="Full Burst (Default)"/>
+                                                    <ComboBoxItem Tag="2" Content="2 Threads (Lowest)"/>
+                                                    <ComboBoxItem Tag="4" Content="4 Threads"/>
+                                                    <ComboBoxItem Tag="6" Content="6 Threads"/>
+                                                    <ComboBoxItem Tag="8" Content="8 Threads"/>
+                                                    <ComboBoxItem Tag="10" Content="10 Threads"/>
+                                                    <ComboBoxItem Tag="12" Content="12 Threads"/>
+                                                    <ComboBoxItem Tag="16" Content="16 Threads"/>
+                                                </ComboBox>
+                                            </StackPanel>
+
+                                            <StackPanel Grid.Column="4">
+                                                <TextBlock Text="AMD ANTI-LAG 2" Style="{StaticResource FieldLabel}"/>
+                                                <ComboBox x:Name="AntiLagBox" Style="{StaticResource DarkComboBox}">
+                                                    <ComboBoxItem Tag="0" Content="Off (Default)"/>
+                                                    <ComboBoxItem Tag="1" Content="On (Low Latency)"/>
+                                                </ComboBox>
+                                            </StackPanel>
+                                        </Grid>
                                     </Grid>
 
                                     <Border Height="1" Background="#1F2A3E" Margin="0,4,0,8"/>

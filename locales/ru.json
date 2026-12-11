@@ -255,6 +255,8 @@
     "look.start.panel_small_detail.label": "Время кадра и 1% low",
     "look.start.perf_overlay.about": "Размер панели производительности при запуске. F9 во время игры переключает: малая, средняя, большая, выкл.",
     "look.start.perf_overlay.label": "Оверлей FPS при старте (F9)",
+    "look.start.preload_threads.about": "Фоновые потоки компиляции шейдеров/пайплайнов (LARP_PRELOAD_THREADS). По умолчанию полная нагрузка (все логические ядра, до 32). Уменьшите до 4–10 при статтерах или нестабильности. Применяется при следующем запуске.",
+    "look.start.preload_threads.label": "Потоки компиляции пайплайнов",
     "look.start.prompts.about": "Какие иконки кнопок показывать в игре: авто по геймпаду, Xbox, PlayStation или клавиши клавиатуры.",
     "look.start.prompts.label": "Иконки кнопок",
     "look.start.sensitivity.about": "Скорость поворота камеры от движения мыши (1 — значение по умолчанию).",

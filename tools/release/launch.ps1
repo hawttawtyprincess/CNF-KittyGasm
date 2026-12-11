@@ -45,6 +45,8 @@ $env:LARP_XESS_UNLOCK = '0'
 $env:LARP_ANTILAG2 = '0'
 $env:LARP_DSTORAGE_PRIORITY = '-1'
 $env:LARP_DSTORAGE_WORKERS = 'auto'
+# Pipeline compile worker threads: '' = full burst (all logical cores, up to 32), or a number like '4', '6', '8', '10'.
+$env:LARP_PRELOAD_THREADS = ''
 # AMD RDNA 3/4 + NVMe optimizations (persisted by Americas Launcher):
 # - Disable FSR 4 auto-exposure shadow crush on RDNA 3/4 (native FP8 FSR 4.1.2 keeps the title's own pre_exposure).
 $env:LARP_FSR_AUTO_EXPOSURE = '0'

@@ -261,6 +261,8 @@
         "look.start.panel_small_detail.label": "Frame-Zeit und 1-%-Tiefstwert",
         "look.start.perf_overlay.about": "Die Größe der Leistungsanzeige ab dem Start. F9 wechselt im Spiel zwischen klein, mittel, groß und aus.",
         "look.start.perf_overlay.label": "Leistungsanzeige beim Start (F9)",
+        "look.start.preload_threads.about": "Hintergrund-Threads zum Kompilieren von Shadern/Pipelines (LARP_PRELOAD_THREADS). Standard ist voller Burst (alle CPU-Threads, bis zu 32). Auf 4–10 senken, wenn das Laden Ruckler oder Instabilität verursacht. Gilt ab dem nächsten Start.",
+        "look.start.preload_threads.label": "Pipeline-Compile-Threads",
         "look.start.prompts.about": "Welche Tasten das Spiel zeigt: nach angeschlossenem Controller (auto), Xbox, PlayStation oder Tastatur.",
         "look.start.prompts.label": "Tastensymbole",
         "look.start.sensitivity.about": "Wie weit sich die Kamera pro Mausbewegung dreht (1 ist Standard).",

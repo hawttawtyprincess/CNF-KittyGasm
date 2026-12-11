@@ -191,6 +191,21 @@ pub(super) const STARTS: &[Start] = &[
         first: Some("--card-budget"),
     },
     Start {
+        key: "preload_threads",
+        store: Store::Menu,
+        values: &[
+            ("", "menu.value.default"),
+            ("2", "2"),
+            ("4", "4"),
+            ("6", "6"),
+            ("8", "8"),
+            ("10", "10"),
+            ("12", "12"),
+            ("16", "16"),
+        ],
+        first: Some("LARP_PRELOAD_THREADS"),
+    },
+    Start {
         key: "graphics_preset",
         store: Store::Menu,
         values: &[
@@ -304,6 +319,14 @@ pub(super) fn current(s: &State, i: usize) -> usize {
         && let Ok(env) = std::env::var("LARP_XESS_FG")
     {
         let trimmed = env.trim().trim_end_matches(['x', 'X']);
+        if let Some(pos) = o.values.iter().position(|(v, _)| *v == trimmed) {
+            return pos;
+        }
+    }
+    if o.key == "preload_threads" && fixed(i)
+        && let Ok(env) = std::env::var("LARP_PRELOAD_THREADS")
+    {
+        let trimmed = env.trim();
         if let Some(pos) = o.values.iter().position(|(v, _)| *v == trimmed) {
             return pos;
         }

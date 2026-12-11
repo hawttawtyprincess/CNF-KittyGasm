@@ -261,6 +261,8 @@
         "look.start.panel_small_detail.label": "Temps d’image et 1 % bas",
         "look.start.perf_overlay.about": "La taille du panneau de performances dès le démarrage. F9 passe par petit, moyen, grand et éteint en jeu.",
         "look.start.perf_overlay.label": "Panneau de performances au démarrage (F9)",
+        "look.start.preload_threads.about": "Threads en arrière-plan pour la compilation des shaders/pipelines (LARP_PRELOAD_THREADS). Par défaut : pleine charge (tous les cœurs logiques, jusqu’à 32). Réduire à 4–10 en cas de saccades ou d’instabilité. Pris en compte au prochain démarrage.",
+        "look.start.preload_threads.label": "Threads de compilation de pipelines",
         "look.start.prompts.about": "Les boutons affichés : selon la manette branchée (auto), Xbox, PlayStation ou touches du clavier.",
         "look.start.prompts.label": "Icônes des boutons",
         "look.start.sensitivity.about": "Rotation de la caméra par mouvement de souris (1 par défaut).",
