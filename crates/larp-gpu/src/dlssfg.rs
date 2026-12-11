@@ -283,10 +283,10 @@ pub fn status() -> String {
     if crate::xefg::presents() {
         return match crate::xefg::status() {
             Some((version, shown)) => format!(
-                "Intel XeSS {version} {shown}x generates (picked in the launcher); these entries count in a run without it."
+                "Intel XeSS {version} {shown}x generates; FSR and DLSS frame generation stay off while it is active."
             ),
-            None => "Intel XeSS frame generation is on (picked in the launcher), waiting for the upscaler's frames; \
-                     these entries count in a run without it."
+            None => "Intel XeSS frame generation is on, waiting for the upscaler's frames; \
+                     FSR and DLSS frame generation stay off while it is active."
                 .to_owned(),
         };
     }

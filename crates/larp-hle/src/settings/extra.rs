@@ -114,6 +114,12 @@ pub(super) const STARTS: &[Start] = &[
         ],
         first: Some("LARP_HAPTICS_GAIN_DB"),
     },
+    Start {
+        key: "xess_fg",
+        store: Store::Menu,
+        values: &[("0", "menu.choice.off"), ("2", "2x"), ("3", "3x"), ("4", "4x")],
+        first: Some("LARP_XESS_FG"),
+    },
     Start { key: "mfg_unlocker", store: Store::Menu, values: OFF_ON, first: Some("LARP_MFG_UNLOCKER") },
     Start {
         key: "fg_backend",
@@ -294,6 +300,14 @@ pub(super) fn current(s: &State, i: usize) -> usize {
         // (What shows now: F9 changes it too.)
         return larp_gpu::overlay::perf::size() as usize;
     }
+    if o.key == "xess_fg" && fixed(i)
+        && let Ok(env) = std::env::var("LARP_XESS_FG")
+    {
+        let trimmed = env.trim().trim_end_matches(['x', 'X']);
+        if let Some(pos) = o.values.iter().position(|(v, _)| *v == trimmed) {
+            return pos;
+        }
+    }
     let kept = match o.store {
         Store::Menu => menu::value(s, o.key),
         Store::Controls => controls_value(o.key),
@@ -311,7 +325,14 @@ fn default_of(o: &Start) -> usize {
 pub(super) fn fixed(i: usize) -> bool {
     match STARTS[i].first {
         Some(first) if first.starts_with("--") => std::env::args().any(|a| a == first || a.starts_with(&format!("{first}="))),
-        Some(var) => std::env::var_os(var).is_some_and(|v| !v.is_empty()) && !SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).contains(&var),
+        Some(var) => {
+            // `launch.ps1` writes `LARP_XESS_FG='0'` when XeSS is off in the launcher; treat `'0'`
+            // as unset so the F10 menu can still enable XeSS without being locked out.
+            let active = std::env::var_os(var).is_some_and(|v| {
+                !v.is_empty() && !(STARTS[i].key == "xess_fg" && v == "0")
+            });
+            active && !SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).contains(&var)
+        }
         None => false,
     }
 }

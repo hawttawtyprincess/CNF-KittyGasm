@@ -76,7 +76,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         &[
             ("Quick Presets", &["+graphics_preset"]),
             ("Upscaling & Sharpness", &["upscaler", "upscaler_mode", "scaling_mode", "upscaler_sharpening", "taa"]),
-            ("Frames & Latency", &["frame_rate", "frame_generation", "frame_generator", "+fg_backend", "+mfg_unlocker", "antilag2", "reflex", "sync_interval"]),
+            ("Frames & Latency", &["frame_rate", "frame_generation", "frame_generator", "+xess_fg", "+fg_backend", "+mfg_unlocker", "antilag2", "reflex", "sync_interval"]),
             ("Overlay & Memory", &["+advisor", "texture_detail", "+stream_budget", "+card_budget", "*heap"]),
             (
                 "Performance Panel",

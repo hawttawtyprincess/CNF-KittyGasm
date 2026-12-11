@@ -270,6 +270,8 @@
         "look.start.vehicle_auto_center.label": "Sürerken kamerayı otomatik ortala",
         "look.start.wheel_invert.about": "Tekerlek ters yönde kaydırır.",
         "look.start.wheel_invert.label": "Fare tekerleğini ters çevir",
+        "look.start.xess_fg.about": "XeLL gecikme azaltmalı Intel XeSS kare üretimi (2x, 3x veya 4x). bin\\xess içinde libxess_fg.dll ve libxell.dll ile bir katman yükselticisi (FSR veya DLSS) gerekir. 3x/4x, Intel dışı GPU’larda bellekte kilidi açar. Bir sonraki başlatmada uygulanır.",
+        "look.start.xess_fg.label": "XeSS kare üretimi",
         "look.tab.controls": "Kontroller",
         "look.tab.display": "Ekran",
         "look.tab.frames": "Kareler",

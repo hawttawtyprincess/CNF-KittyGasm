@@ -267,6 +267,8 @@
     "look.start.vehicle_auto_center.label": "Автоцентр камеры в авто",
     "look.start.wheel_invert.about": "Инвертирует направление прокрутки колёсика мыши.",
     "look.start.wheel_invert.label": "Инверсия колеса мыши",
+    "look.start.xess_fg.about": "Генерация кадров Intel XeSS (2x, 3x или 4x) со снижением задержки XeLL. Требует libxess_fg.dll и libxell.dll в bin\\xess и апскейлер слоя (FSR или DLSS). 3x/4x разблокируется в памяти на GPU не от Intel. Применяется при следующем запуске.",
+    "look.start.xess_fg.label": "Генерация кадров XeSS",
     "look.tab.controls": "Управление",
     "look.tab.display": "Экран",
     "look.tab.frames": "Кадры",

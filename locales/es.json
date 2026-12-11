@@ -271,6 +271,8 @@
         "look.start.vehicle_auto_center.label": "Autocentrar la cámara al conducir",
         "look.start.wheel_invert.about": "La rueda desplaza en el otro sentido.",
         "look.start.wheel_invert.label": "Invertir la rueda del ratón",
+        "look.start.xess_fg.about": "Generación de fotogramas Intel XeSS (2x, 3x o 4x) con reducción de latencia XeLL. Requiere libxess_fg.dll y libxell.dll en bin\\xess y un reescalador de la capa (FSR o DLSS). 3x/4x desbloquea en memoria en GPUs no Intel. Se aplica en el próximo inicio.",
+        "look.start.xess_fg.label": "Generación de fotogramas XeSS",
         "look.tab.controls": "Controles",
         "look.tab.display": "Pantalla",
         "look.tab.frames": "Fotogramas",

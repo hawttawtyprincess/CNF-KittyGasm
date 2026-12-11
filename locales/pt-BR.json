@@ -269,6 +269,8 @@
         "look.start.vehicle_auto_center.label": "Centralizar a câmera ao dirigir",
         "look.start.wheel_invert.about": "A roda rola no sentido contrário.",
         "look.start.wheel_invert.label": "Inverter roda do mouse",
+        "look.start.xess_fg.about": "Geração de quadros Intel XeSS (2x, 3x ou 4x) com redução de latência XeLL. Requer libxess_fg.dll e libxell.dll em bin\\xess e um upscaler da camada (FSR ou DLSS). 3x/4x desbloqueia em memória em GPUs não Intel. Aplicado na próxima inicialização.",
+        "look.start.xess_fg.label": "Geração de quadros XeSS",
         "look.tab.controls": "Controles",
         "look.tab.display": "Tela",
         "look.tab.frames": "Quadros",

@@ -934,6 +934,12 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             "14" => Some("14"),
             _ => None,
         }),
+        ("xess_fg", "LARP_XESS_FG", |v| match v {
+            "2" => Some("2"),
+            "3" => Some("3"),
+            "4" => Some("4"),
+            _ => None,
+        }),
         ("mfg_unlocker", "LARP_MFG_UNLOCKER", |v| (v == "1").then_some("1")),
         ("fg_backend", "LARP_FG_BACKEND", |v| (v == "streamline").then_some("streamline")),
         ("perf_overlay", "LARP_PERF_OVERLAY", |v| match v {
@@ -985,7 +991,13 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         }),
     ];
     for (key, var, to) in vars {
-        if std::env::var_os(var).is_some() {
+        let already_set = match std::env::var_os(var) {
+            // `launch.ps1` sets `LARP_XESS_FG='0'` by default; treat empty/`'0'` as unset so the F10 choice takes effect.
+            Some(v) if key == "xess_fg" => !v.is_empty() && v != "0",
+            Some(_) => true,
+            None => false,
+        };
+        if already_set {
             continue;
         }
         if let Some(to) = value(key).as_deref().and_then(to) {
@@ -993,6 +1005,15 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             unsafe { std::env::set_var(var, to) };
             larp_hle::settings::set_by_menu(var);
             println!("settings       menu: {var}={to}");
+            if key == "xess_fg"
+                && matches!(to, "3" | "4")
+                && std::env::var_os("LARP_XESS_UNLOCK").is_none_or(|v| v.is_empty() || v == "0")
+            {
+                // SAFETY: at the start, before any thread of ours reads the environment.
+                unsafe { std::env::set_var("LARP_XESS_UNLOCK", "1") };
+                larp_hle::settings::set_by_menu("LARP_XESS_UNLOCK");
+                println!("settings       menu: LARP_XESS_UNLOCK=1");
+            }
         }
     }
     let budget = |key: &str| value(key).and_then(|v| crate::parse_budget_mb(&v).ok());

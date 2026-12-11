@@ -273,6 +273,8 @@
         "look.start.vehicle_auto_center.label": "Recentrer la caméra en conduisant",
         "look.start.wheel_invert.about": "La molette défile dans l’autre sens.",
         "look.start.wheel_invert.label": "Inverser la molette",
+        "look.start.xess_fg.about": "Génération d’images Intel XeSS (2x, 3x ou 4x) avec réduction de latence XeLL. Nécessite libxess_fg.dll et libxell.dll dans bin\\xess et un upscaler de la couche (FSR ou DLSS). 3x/4x débloque en mémoire sur GPU non Intel. Pris en compte au prochain démarrage.",
+        "look.start.xess_fg.label": "Génération d’images XeSS",
         "look.tab.controls": "Commandes",
         "look.tab.display": "Affichage",
         "look.tab.frames": "Images",

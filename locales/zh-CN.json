@@ -273,6 +273,8 @@
         "look.start.vehicle_auto_center.label": "驾驶时镜头自动回正",
         "look.start.wheel_invert.about": "滚轮反向滚动。",
         "look.start.wheel_invert.label": "反转鼠标滚轮",
+        "look.start.xess_fg.about": "带 XeLL 延迟降低的 Intel XeSS 帧生成（2x、3x 或 4x）。需要 bin\\xess 中的 libxess_fg.dll 和 libxell.dll，以及层缩放器（FSR 或 DLSS）。在非 Intel 显卡上 3x/4x 会在内存中解锁帧数限制。下次启动时生效。",
+        "look.start.xess_fg.label": "XeSS 帧生成",
         "look.tab.controls": "控制",
         "look.tab.display": "显示",
         "look.tab.frames": "帧",

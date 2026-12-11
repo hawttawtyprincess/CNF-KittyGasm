@@ -272,6 +272,8 @@
         "look.start.vehicle_auto_center.label": "駕駛時鏡頭自動回正",
         "look.start.wheel_invert.about": "滾輪反向捲動。",
         "look.start.wheel_invert.label": "反轉滑鼠滾輪",
+        "look.start.xess_fg.about": "搭配 XeLL 延遲降低的 Intel XeSS 影格生成（2x、3x 或 4x）。需要 bin\\xess 中的 libxess_fg.dll 與 libxell.dll，以及層縮放器（FSR 或 DLSS）。在非 Intel 顯示卡上 3x/4x 會在記憶體中解鎖限制。下次啟動時生效。",
+        "look.start.xess_fg.label": "XeSS 影格生成",
         "look.tab.controls": "控制",
         "look.tab.display": "顯示",
         "look.tab.frames": "影格",

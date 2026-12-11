@@ -270,6 +270,8 @@
         "look.start.vehicle_auto_center.label": "Centra automaticamente la telecamera in guida",
         "look.start.wheel_invert.about": "La rotellina scorre nel verso opposto.",
         "look.start.wheel_invert.label": "Inverti la rotellina del mouse",
+        "look.start.xess_fg.about": "Generazione di frame Intel XeSS (2x, 3x o 4x) con riduzione latenza XeLL. Richiede libxess_fg.dll e libxell.dll in bin\\xess e un upscaler del layer (FSR o DLSS). 3x/4x sblocca in memoria su GPU non Intel. Ha effetto al prossimo avvio.",
+        "look.start.xess_fg.label": "Generazione di frame XeSS",
         "look.tab.controls": "Comandi",
         "look.tab.display": "Schermo",
         "look.tab.frames": "Frame",

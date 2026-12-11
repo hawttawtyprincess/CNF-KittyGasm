@@ -273,6 +273,8 @@
         "look.start.vehicle_auto_center.label": "Kamera beim Fahren automatisch zentrieren",
         "look.start.wheel_invert.about": "Das Mausrad scrollt in die andere Richtung.",
         "look.start.wheel_invert.label": "Mausrad umkehren",
+        "look.start.xess_fg.about": "Intel XeSS-Frame-Generation (2x, 3x oder 4x) mit XeLL-Latenzreduzierung. Benötigt libxess_fg.dll und libxell.dll in bin\\xess sowie einen Layer-Upscaler (FSR oder DLSS). 3x/4x entsperrt auf Nicht-Intel-GPUs im Speicher. Gilt ab dem nächsten Start.",
+        "look.start.xess_fg.label": "XeSS-Bildgenerierung",
         "look.tab.controls": "Steuerung",
         "look.tab.display": "Anzeige",
         "look.tab.frames": "Bilder",

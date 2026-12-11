@@ -269,6 +269,8 @@
         "look.start.vehicle_auto_center.label": "Automatyczne centrowanie kamery w pojeździe",
         "look.start.wheel_invert.about": "Kółko przewija w przeciwną stronę.",
         "look.start.wheel_invert.label": "Odwróć kółko myszy",
+        "look.start.xess_fg.about": "Generowanie klatek Intel XeSS (2x, 3x lub 4x) z redukcją opóźnień XeLL. Wymaga libxess_fg.dll i libxell.dll w bin\\xess oraz skalowania warstwy (FSR lub DLSS). 3x/4x odblokowuje w pamięci na GPU innych niż Intel. Działa od następnego uruchomienia.",
+        "look.start.xess_fg.label": "Generowanie klatek XeSS",
         "look.tab.controls": "Sterowanie",
         "look.tab.display": "Ekran",
         "look.tab.frames": "Klatki",

@@ -270,6 +270,8 @@
         "look.start.vehicle_auto_center.label": "Auto-center the camera when driving",
         "look.start.wheel_invert.about": "The wheel scrolls the other way.",
         "look.start.wheel_invert.label": "Invert mouse wheel",
+        "look.start.xess_fg.about": "Intel XeSS frame generation (2x, 3x or 4x) with XeLL latency reduction. Needs libxess_fg.dll and libxell.dll in bin\\xess and a layer upscaler (FSR or DLSS). 3x/4x patches Intel's frame-count checks in memory on non-Intel GPUs. FSR and DLSS frame generation stay off while XeSS is active. Takes effect at the next start.",
+        "look.start.xess_fg.label": "XeSS frame generation",
         "look.tab.controls": "Controls",
         "look.tab.display": "Display",
         "look.tab.frames": "Frames",

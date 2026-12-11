@@ -253,7 +253,7 @@ pub fn find_runtime() -> Result<PathBuf, MissingFile> {
 pub(crate) fn init() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        if !backend_streamline() {
+        if !backend_streamline() || crate::xefg::on() {
             return;
         }
         match load_and_init() {
