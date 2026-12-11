@@ -8027,8 +8027,8 @@ impl Host {
             return;
         }
         crate::submitzones::host(|| {
-            // SAFETY: closed lists and our graphics queue.
-            unsafe { self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&prelude.lists) };
+            // SAFETY: closed lists and our graphics queue (serialized via graphics_queue_lock #5673).
+            self.with_queue(crate::queues::GRAPHICS, |q| unsafe { q.ExecuteCommandLists(&prelude.lists) });
         });
         prelude.lists.clear();
         self.card_sent(crate::queues::GRAPHICS);
