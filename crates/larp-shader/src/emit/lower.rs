@@ -791,6 +791,9 @@ struct Lower<'a> {
     /// The queries of the sites with a candidate body, by site ordinal
     /// ([`rayquery::OpenQuery`]).
     ray_queries: HashMap<u32, rayquery::OpenQuery>,
+    /// Shared entry-block `AllocateRayQuery` handle reused across sequential
+    /// non-overlapping opaque ray-query sites to avoid per-site LDS stack bloat.
+    shared_rq: Option<V>,
     /// Whether the lowered shader can emit a threadgroup barrier (`MEETING_MODE` / `s_barrier`).
     has_group_barrier: bool,
     /// Loop headers with `LaneExit::Jump` back-edges that exit cleanly via steered loop branches
@@ -2551,28 +2554,51 @@ pub(crate) fn resolve_host_float_bits(raw_bits: u32, is_nvidia: bool) -> u32 {
     if is_nvidia { raw_bits & 0b111 } else { 0 }
 }
 
-/// Bitmask of enabled host float fast-paths (bit 0: FMax/FMin, bit 1: legacy_mul,
-/// bit 2: med3 clamp). Opt-in on NVIDIA via `LARP_HOST_FLOAT=1` (or bitmask `1..7`);
-/// defaults to `0` (off) so existing shader caches and default lowering stay unchanged.
+/// Bitmask of enabled host float fast-paths:
+/// - bit 0: FMax/FMin
+/// - bit 1: legacy_mul
+/// - bit 2: med3 clamp
+/// - bit 3: 1-op hardware `dx.op.legacyF32ToF16` (`LARP_F16_SHORT=1`)
+///
+/// Opt-in on NVIDIA via `LARP_HOST_FLOAT=1` (bits `0..=2`), opt-in on AMD via
+/// `LARP_AMD_HOST_FLOAT=1` (or bitmask `1..=15`), and opt-in on any GPU for
+/// f16-only via `LARP_F16_SHORT=1` (bit 3). Defaults to `0` (off).
 pub fn host_float_bits() -> u32 {
     #[cfg(test)]
     if let Some(bits) = TEST_HOST_FLOAT_BITS.get() {
-        return bits & 0b111;
+        return bits & 0b1111;
     }
-    static ASKED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    let bits = *ASKED.get_or_init(|| {
-        std::env::var("LARP_HOST_FLOAT").ok().and_then(|v| {
-            let s = v.trim();
-            if s == "0" || s.eq_ignore_ascii_case("off") {
-                Some(0)
-            } else if s == "1" || s.eq_ignore_ascii_case("on") {
-                Some(0b111)
-            } else {
-                s.parse::<u32>().ok().map(|b| b & 0b111)
-            }
-        }).unwrap_or(0)
+    static ASKED: std::sync::OnceLock<(u32, u32, bool)> = std::sync::OnceLock::new();
+    let (nv_bits, amd_bits, f16_short) = *ASKED.get_or_init(|| {
+        let parse_mask = |name: &str, max_mask: u32, on_default: u32| -> u32 {
+            std::env::var(name)
+                .ok()
+                .and_then(|v| {
+                    let s = v.trim();
+                    if s == "0" || s.eq_ignore_ascii_case("off") || s.eq_ignore_ascii_case("false") {
+                        Some(0)
+                    } else if s == "1" || s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("true") {
+                        Some(on_default)
+                    } else {
+                        s.parse::<u32>().ok().map(|b| b & max_mask)
+                    }
+                })
+                .unwrap_or(0)
+        };
+        let nv = parse_mask("LARP_HOST_FLOAT", 0b111, 0b111);
+        let amd = parse_mask("LARP_AMD_HOST_FLOAT", 0b1111, 0b1111);
+        let f16 = std::env::var("LARP_F16_SHORT").ok().is_some_and(|v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
+        });
+        (nv, amd, f16)
     });
-    resolve_host_float_bits(bits, HOST_NVIDIA.load(std::sync::atomic::Ordering::Relaxed))
+    let is_nvidia = HOST_NVIDIA.load(std::sync::atomic::Ordering::Relaxed);
+    let base = if is_nvidia {
+        resolve_host_float_bits(nv_bits, true)
+    } else {
+        amd_bits & 0b1111
+    };
+    if f16_short { base | 0b1000 } else { base }
 }
 
 #[cfg(test)]
@@ -3469,6 +3495,7 @@ impl<'a> Lower<'a> {
             round16: &fixed.round16,
             mode16: Some(0),
             ray_queries: HashMap::new(),
+            shared_rq: None,
             has_group_barrier: false,
             jump_loop_exits: HashSet::new(),
             steered_loops: Vec::new(),
@@ -5630,6 +5657,11 @@ impl<'a> Lower<'a> {
     /// zero; a NaN keeps the top of its payload, quieted (as RDNA2 converts).
     fn f16_bits(&mut self, f: V, rtz: bool) -> V {
         let c = self.cur;
+        if host_float_bits() & 0b1000 != 0 {
+            return self
+                .s
+                .op(c, "legacyF32ToF16", Attr::ReadNone, self.s.t.i32, 130, &[f]);
+        }
         let x = self.as_int(f);
         let k = |l: &mut Self, v: u32| l.s.m.i32(v);
         let (k13, k16, k31) = (k(self, 13), k(self, 16), k(self, 31));

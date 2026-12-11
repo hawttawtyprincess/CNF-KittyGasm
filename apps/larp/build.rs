@@ -167,6 +167,12 @@ fn compile(
         // 1.9, and the DXIL it emits is what every existing replacement uses.
         command.arg(format!("-DLARP_VIEW_HEAP_SIZE={size}u"));
     }
+    let rdna_wave64 = !std::env::var("LARP_RDNA_WAVE64")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"));
+    if rdna_wave64 {
+        command.arg("-DLARP_RDNA_WAVE64");
+    }
     let run = command
         .arg(from)
         .arg("-Fo")
@@ -201,6 +207,7 @@ fn replacements() {
     println!("cargo:rerun-if-changed={}", out.display());
     println!("cargo:rerun-if-env-changed=DXC");
     println!("cargo:rerun-if-env-changed=LARP_DXC_JOBS");
+    println!("cargo:rerun-if-env-changed=LARP_RDNA_WAVE64");
     // The compiler is an input too: a newer dxc can emit different DXIL, and
     // an output kept from the old one would never be rebuilt. A resolved
     // compiler file is watched; `DXC` itself is watched above, and a bare
