@@ -473,7 +473,9 @@ fn neural(title: &DispatchUpscale, ctx_flags: u32, title_list: This) {
             colour,
             depth: input(1),
             motion: input(2),
-            motion_scale: title.vectors_scale,
+            // FFX's scale takes the vectors to render pixels (the upscaler then divides by the render
+            // size); the network wants screen fractions, so the division happens here.
+            motion_scale: normalized_motion_scale(title.vectors_scale, title.render),
             depth_inverted: ctx_flags & DEPTH_INVERTED != 0,
             reset: title.reset != 0,
         });
@@ -481,6 +483,13 @@ fn neural(title: &DispatchUpscale, ctx_flags: u32, title_list: This) {
     if let Some(frame) = frame {
         crate::nr::before_upscale(title_list, frame);
     }
+}
+
+/// FFX's motion vector scale over the render size: what takes the title's vectors to fractions of
+/// the screen, as DLSSNR's network reads them (FSR divides the same way inside its own constants).
+fn normalized_motion_scale(scale: [f32; 2], render: [u32; 2]) -> [f32; 2] {
+    let over = |s: f32, n: u32| if n == 0 { s } else { s / n as f32 };
+    [over(scale[0], render[0]), over(scale[1], render[1])]
 }
 
 fn legacy_state(state: u32) -> u32 {
@@ -662,7 +671,15 @@ pub(crate) fn report(frames: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_pre_exposure, parse_without_auto_exposure};
+    use super::{normalized_motion_scale, parse_pre_exposure, parse_without_auto_exposure};
+
+    #[test]
+    fn motion_scale_becomes_screen_fractions() {
+        // Vectors in UV with FFX's scale at the render size, and vectors in pixels with a scale of 1.
+        assert_eq!(normalized_motion_scale([2560.0, 1440.0], [2560, 1440]), [1.0, 1.0]);
+        assert_eq!(normalized_motion_scale([1.0, 1.0], [2000, 1000]), [0.0005, 0.001]);
+        assert_eq!(normalized_motion_scale([-1.0, 1.0], [0, 0]), [-1.0, 1.0]);
+    }
 
     #[test]
     fn auto_exposure_override_only_disables_explicitly() {

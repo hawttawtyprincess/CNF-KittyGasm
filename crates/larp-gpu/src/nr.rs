@@ -139,10 +139,14 @@ pub(crate) fn before_upscale(title_list: crate::object::This, frame: Upscaled) -
     let Some(host) = crate::host::host() else { return false };
     let device = host.device.clone();
     let linear = float_format(&frame.colour.resource);
+    let motion_scale = frame.motion_scale;
     let job: crate::host::QueueJob = Box::new(move |queue: &ID3D12CommandQueue| run(&device, queue, &frame, linear));
     let cut = crate::list::cut_for_queue(title_list, job);
     if cut && CUT.fetch_add(1, Relaxed) == 0 {
-        tracing::info!("neural rendering: the first frame is cut at its upscaler for the network");
+        tracing::info!(
+            motion_scale = ?motion_scale,
+            "neural rendering: the first frame is cut at its upscaler for the network"
+        );
     }
     cut
 }
