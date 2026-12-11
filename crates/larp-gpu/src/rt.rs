@@ -2914,17 +2914,18 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         } else {
             D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE
         };
+        let copy_positions = copy_gpu && from_range.is_some() && range.is_some();
+        let (pre_targets, pre_len) = pre_copy_uav_targets(
+            &from_resource,
+            &resource,
+            copy_positions.then_some(&ready.copies.pool),
+        );
+        let pre_barriers = pre_targets.map(uav_barrier_for);
         l.noted_barrier();
-        // SAFETY: an open list; both structures live while the list holds them.
-        let mut before = vec![uav_barrier(Some(&from_resource))];
-        if resource.as_raw() != from_resource.as_raw() {
-            before.push(uav_barrier(Some(&resource)));
-        }
-        if from_range.is_some() && range.is_some() {
-            before.push(uav_barrier(Some(&ready.copies.pool)));
-        }
+        // SAFETY: an open list; both structures (and the process-lifetime positions pool)
+        // live while the list holds them.
         unsafe {
-            l4.ResourceBarrier(&before);
+            l4.ResourceBarrier(&pre_barriers[..pre_len]);
             l4.CopyRaytracingAccelerationStructure(gpu, from_gpu, how);
         }
         if copy_gpu
@@ -2949,8 +2950,8 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         }
         // SAFETY: an open list; targeted UAV barriers on the written AS (and positions pool if copied).
         unsafe {
-            if from_range.is_some() && range.is_some() {
-                l4.ResourceBarrier(&[uav_barrier(Some(&resource)), uav_barrier(Some(&ready.copies.pool))]);
+            if copy_positions {
+                l4.ResourceBarrier(&[uav_barrier_for(&resource), uav_barrier_for(&ready.copies.pool)]);
             } else {
                 l4.ResourceBarrier(&[uav_barrier(Some(&resource))]);
             }
@@ -4543,6 +4544,28 @@ fn uav_barrier_for(resource: &ID3D12Resource) -> D3D12_RESOURCE_BARRIER {
             }),
         },
     }
+}
+
+/// Deduplicated resources that need a UAV barrier ahead of
+/// `CopyRaytracingAccelerationStructure` and its accompanying positions-pool
+/// copy dispatch in [`copied`]: always `from`, `dest` when distinct from `from`
+/// (ordering against prior reads/writes to a reused destination buffer on the
+/// same list), and `pool` when the positions copy dispatch runs (RAW/WAR on
+/// `ready.copies._pool`).
+fn pre_copy_uav_targets<T: Copy + Eq>(from: T, dest: T, pool: Option<T>) -> ([T; 3], usize) {
+    let mut out = [from; 3];
+    let mut len = 1;
+    if dest != from {
+        out[len] = dest;
+        len += 1;
+    }
+    if let Some(p) = pool
+        && !out[..len].contains(&p)
+    {
+        out[len] = p;
+        len += 1;
+    }
+    (out, len)
 }
 
 // ---- our passes ----
@@ -6184,5 +6207,26 @@ mod merged_upstream_tests {
         let tlas_sig_11 = geom_signature(true, 11, &[]);
         assert!(update_compatible((true, true, 0x01, tlas_sig_10), true, 0x21, tlas_sig_10));
         assert!(!update_compatible((true, true, 0x01, tlas_sig_10), true, 0x21, tlas_sig_11));
+    }
+
+    #[test]
+    fn pre_copy_uav_targets_includes_dest_and_positions_pool_without_duplicates() {
+        use super::pre_copy_uav_targets;
+
+        // Distinct AS buffers + positions copy: barriers all three in one batch.
+        let (targets, len) = pre_copy_uav_targets(1u32, 2, Some(3));
+        assert_eq!(&targets[..len], &[1, 2, 3]);
+
+        // Distinct AS buffers without positions copy: barriers source and destination.
+        let (targets, len) = pre_copy_uav_targets(1u32, 2, None);
+        assert_eq!(&targets[..len], &[1, 2]);
+
+        // Suballocated source and destination in the same buffer + positions copy: deduplicates AS buffer.
+        let (targets, len) = pre_copy_uav_targets(1u32, 1, Some(3));
+        assert_eq!(&targets[..len], &[1, 3]);
+
+        // Same AS buffer and no positions copy: single barrier.
+        let (targets, len) = pre_copy_uav_targets(1u32, 1, None);
+        assert_eq!(&targets[..len], &[1]);
     }
 }
