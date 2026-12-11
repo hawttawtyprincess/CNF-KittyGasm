@@ -18,4 +18,5 @@ Build (Visual Studio 2022 Build Tools, x64):
    dlssnr-amd\ with shaders\ (the network), aco\{records,shaders,shell-aliases.txt}, and the models
    (dlssnr-small.bin, dlssnr.bin) extracted from your own nvngx_dlssnr.dll by dlssnr_extract_model.
 
-The models are NVIDIA's: never commit or ship them. `kgnr_test.cpp` runs frames through the DLL outside the game.
+The models are NVIDIA's: never commit or ship them. `kgnr_test.cpp` runs frames through the DLL outside the game;
+`kgnr_bench.cpp` (`bench.bat`) times the hand-over at 2560x1440: the D3D12 span, the CPU call and the Vulkan GPU time.

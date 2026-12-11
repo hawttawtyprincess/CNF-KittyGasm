@@ -121,8 +121,18 @@ __declspec(dllexport) int kgnr_status(char* out, int bytes) {
     std::lock_guard<std::mutex> l(m);
     const char* state = !session ? "no frame yet" : session->failed() ? "failed (see dlssnr-amd.log)"
                       : session->building() ? "building the network" : "ready";
-    return std::snprintf(out, size_t(bytes), "%s; %llu frames run, %llu passed through; log %s", state,
-                         (unsigned long long)ran.load(), (unsigned long long)declined.load(), nr::pe::log_path());
+    const float gpu = session ? session->gpu_ms() : 0.0f, net = session ? session->network_ms() : 0.0f;
+    return std::snprintf(out, size_t(bytes), "%s; %llu frames run, %llu passed through; network GPU %.2f ms (model %.2f); log %s",
+                         state, (unsigned long long)ran.load(), (unsigned long long)declined.load(), gpu, net,
+                         nr::pe::log_path());
+}
+
+// The Vulkan side's GPU time a frame (running average): all its work, and the model's part of it. Zero
+// until the first timings are back.
+__declspec(dllexport) void kgnr_gpu_ms(float* total, float* model) {
+    std::lock_guard<std::mutex> l(m);
+    if (total) *total = session ? session->gpu_ms() : 0.0f;
+    if (model) *model = session ? session->network_ms() : 0.0f;
 }
 
 }  // extern "C"

@@ -187,13 +187,39 @@ fn run(device: &ID3D12Device, queue: &ID3D12CommandQueue, f: &Upscaled, linear: 
         reset: u32::from(f.reset),
         linear_hdr: u32::from(linear),
     };
+    let started = std::time::Instant::now();
     // SAFETY: live resources and queue, held by the job until it has run.
     let ran = unsafe { (library.run)(&frame) } != 0;
+    let held = started.elapsed().as_secs_f64() * 1000.0;
     let (count, of) = if ran { (&RAN, "ran") } else { (&PASSED, "passed through") };
     let n = count.fetch_add(1, Relaxed) + 1;
     static SAID: AtomicBool = AtomicBool::new(false);
     if (ran && !SAID.swap(true, Relaxed)) || n.is_power_of_two() && n >= 64 {
         tracing::info!("neural rendering: {n} frames {of}; {}", status());
+    }
+    if ran {
+        held_on_thread(held);
+    }
+}
+
+/// How long the network's call holds larp's submitting thread, over 300 frames at a time, with the
+/// library's own GPU time beside it: where the frame's cost goes in the game.
+fn held_on_thread(ms: f64) {
+    static WINDOW: std::sync::Mutex<(u32, f64, f64)> = std::sync::Mutex::new((0, 0.0, 0.0));
+    let Ok(mut w) = WINDOW.lock() else { return };
+    w.0 += 1;
+    w.1 += ms;
+    w.2 = w.2.max(ms);
+    if w.0 >= 300 {
+        let (frames, sum, most) = *w;
+        *w = (0, 0.0, 0.0);
+        drop(w);
+        tracing::info!(
+            "neural rendering: the call held larp's thread {:.2} ms a frame (longest {:.2}) over {frames} frames; {}",
+            sum / f64::from(frames),
+            most,
+            status()
+        );
     }
 }
 
