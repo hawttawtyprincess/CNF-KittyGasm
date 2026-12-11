@@ -1736,7 +1736,7 @@ impl Presenting {
             self.retire(Box::new(panel));
         }
         if ran {
-            self.present();
+            self.present(host);
             // The first generated picture is counted when the card has made it
             // (`ShownMeter::anchored`), where the pacer waits for that.
             if !(shown == Shown::Generated(0) && pace_from_made()) {
@@ -1745,10 +1745,12 @@ impl Presenting {
         }
     }
 
-    fn present(&self) {
+    fn present(&self, host: &Host) {
         let _zone = larp_tracy::zone!("frame generation: swap chain Present");
-        // SAFETY: our swap chain, whose current buffer a list on the queue writes.
-        crate::host::presented(unsafe { self.swap_chain.Present(0, crate::host::present_flags()) });
+        // Serialize Present against concurrent GRAPHICS queue submissions
+        // (`Host::graphics_queue_lock`) to avoid driver-internal queue races
+        // (`nvwgf2umx.dll` crash #4785 / #2568).
+        crate::host::presented(host.present_swap_chain(&self.swap_chain));
         PRESENTED.fetch_add(1, Relaxed);
     }
 
