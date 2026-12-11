@@ -812,6 +812,8 @@ public partial class MainWindow : Window
             text = SetPsEnv(text, "LARP_ANTILAG2", SelectedTag(AntiLagBox) == "1" ? "1" : "0");
             text = SetPsEnv(text, "LARP_XESS_FG", XessMultiplier());
             text = SetPsEnv(text, "LARP_NR", NeuralCheck.IsChecked == true && File.Exists(NrDll) ? NrDll : "");
+            // Earlier releases' 500 and 800 kept drawn pipelines become 1500 (an update keeps the old launch.ps1).
+            if (ReadPsEnv(text, "LARP_KEEP_DRAWN_PIPELINES") is "500" or "800") text = SetPsEnv(text, "LARP_KEEP_DRAWN_PIPELINES", "1500");
             // Past 2x off Intel's cards Intel's own checks are patched in memory (LARP_XESS_UNLOCK): only then.
             var xessUnlock = XessMultiplier() is "3" or "4" && _hardware?.Vendor != GpuVendor.Intel;
             text = SetPsEnv(text, "LARP_XESS_UNLOCK", xessUnlock ? "1" : "0");

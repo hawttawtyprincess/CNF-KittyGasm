@@ -61,8 +61,8 @@ $env:LARP_PIPELINE_WAIT_MULTI_DROP = '1'
 $env:LARP_COPY_SLAB = '1'
 # larp #654: sound threads in Windows' Pro Audio class (no crackle under CPU load).
 $env:LARP_SOUND_THREADS = '1'
-# Cap pre-pinned previously-drawn graphics pipelines (happy medium for 32 GB RAM; 0=off, 1=all, N=first N).
-$env:LARP_KEEP_DRAWN_PIPELINES = '800'
+# Cap pre-pinned previously-drawn graphics pipelines (fewer first-use hitches; 0=off, 1=all, N=first N).
+$env:LARP_KEEP_DRAWN_PIPELINES = '1500'
 # Profile mode: controller. The game sees the pad only, never mouse and keyboard (LARP_MNK_BINDINGS is then ignored).
 $env:LARP_CONTROLS = 'controller'
 $absent = @(Get-LibrarySets | Where-Object { @(Get-MissingFiles $bin $_).Count } | ForEach-Object { $_.name })
