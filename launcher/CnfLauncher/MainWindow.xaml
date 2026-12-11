@@ -377,7 +377,9 @@
                                     <WrapPanel HorizontalAlignment="Center">
                                         <CheckBox x:Name="SkipIntroCheck" Content="Skip 4K intro" Style="{StaticResource DarkCheckBox}" Margin="0,0,18,4"/>
                                         <CheckBox x:Name="SharpTexCheck" Content="Crisp textures (-0.5)" Style="{StaticResource DarkCheckBox}" Margin="0,0,18,4"/>
-                                        <CheckBox x:Name="MotionBlurCheck" Content="Motion blur" Style="{StaticResource DarkCheckBox}" Margin="0,0,0,4"/>
+                                        <CheckBox x:Name="MotionBlurCheck" Content="Motion blur" Style="{StaticResource DarkCheckBox}" Margin="0,0,18,4"/>
+                                        <CheckBox x:Name="NeuralCheck" Content="DLSS 5 Neural Rendering (Test)" Style="{StaticResource DarkCheckBox}" Margin="0,0,0,4" Checked="NeuralCheck_Checked"
+                                                  ToolTip="DLSS 5's neural rendering model on the frame before FSR upscaling (DLSSNR-AMD, ACO Mode). Needs an FSR upscaler mode. Settings: bin\dlssnr\dlssnr-amd.ini"/>
                                     </WrapPanel>
                                 </StackPanel>
 

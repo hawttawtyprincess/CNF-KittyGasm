@@ -1,0 +1,21 @@
+# kgnr.dll (KittyGasm 2.0, personal)
+
+DLSS 5's neural rendering model on larp's frame before FSR, by DLSSNR-AMD's network
+(MIT, https://github.com/Overclockers/DLSSNR-AMD, commit 191b97b54175d50c7ec5992b54322dd3eb0ef8ac),
+with ACO Mode on. larp loads it when `LARP_NR` names it (`crates/larp-gpu/src/nr.rs`).
+
+Build (Visual Studio 2022 Build Tools, x64):
+
+1. Fetch DLSSNR-AMD at that commit, Vulkan-Headers e3b1eec0 into `toolchain/Vulkan-Headers` and the
+   Windows glslang 16.5.0 release into `toolchain/glslang`.
+2. `python windows/build/build_network.py rdna4` (the network) and
+   `python linux/build/build_network.py rdna4 --out build/aco-shaders` (the shaders ACO's records are for).
+3. Build `vulkan-1.lib` from System32's `vulkan-1.dll`, then with `SRC` set to the checkout:
+   `objs.bat` with `FILES` = core\nr_runtime.cpp core\nr_native_plan.cpp core\nr_renodx.cpp pe\nr_pe_log.cpp
+   pe\nr_pe_crash.cpp pe\nr_pe_interop.cpp pe\nr_pe_session.cpp pe\nr_pe_bridge.cpp pe\nr_pe_d3d12split.cpp
+   pe\nr_pe_config.cpp pe\nr_screenshot.cpp, then `dll.bat`.
+4. Lay out `bin\dlssnr\`: kgnr.dll, dlssnr-amd.ini (`make_ini.py ... --aco`, the add-on file), and
+   dlssnr-amd\ with shaders\ (the network), aco\{records,shaders,shell-aliases.txt}, and the models
+   (dlssnr-small.bin, dlssnr.bin) extracted from your own nvngx_dlssnr.dll by dlssnr_extract_model.
+
+The models are NVIDIA's: never commit or ship them. `kgnr_test.cpp` runs frames through the DLL outside the game.

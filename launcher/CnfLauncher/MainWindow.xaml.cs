@@ -291,6 +291,9 @@ public partial class MainWindow : Window
             var xessFg = ReadPsEnv(launchText, "LARP_XESS_FG") ?? "0";
             if (xessFg is "2" or "3" or "4") SelectTag(FrameGenBox, "xess" + xessFg + "x", "off");
             UpdateFrameGenEnabled();
+            // DLSS 5 neural rendering (KittyGasm 2.0): larp loads DLSSNR-AMD's network when LARP_NR names it.
+            NeuralCheck.IsChecked = (ReadPsEnv(launchText, "LARP_NR") ?? "").Length > 0;
+            NeuralCheck.IsEnabled = File.Exists(NrDll);
 
             var exp = Get(s, "exposure", "default");
             if (exp == "0" || exp == "0.0") exp = "default";
@@ -487,6 +490,100 @@ public partial class MainWindow : Window
         return SelectedTag(FrameGenBox) switch { "xess2x" => "2", "xess3x" => "3", "xess4x" => "4", _ => "0" };
     }
 
+    /// <summary>Where the 2.0 package keeps DLSSNR-AMD's network for larp (DLSS 5 neural rendering).</summary>
+    private string NrDll => Path.Combine(CnfRoot, "bin", "dlssnr", "kgnr.dll");
+
+    /// <summary>Where the network reads DLSS 5's model, made from the player's own nvngx_dlssnr.dll.</summary>
+    private static string NrData => Path.Combine(CnfRoot, "bin", "dlssnr", "dlssnr-amd");
+
+    /// <summary>DLSSNR-AMD's model extractor: nvngx_dlssnr.dll in, dlssnr.bin / dlssnr-small.bin out.</summary>
+    private static string NrExtractor => Path.Combine(CnfRoot, "bin", "dlssnr", "model-tools", "dlssnr_extract_model.exe");
+
+    /// <summary>Whether DLSS 5's model is there (the new model, or the old one the network falls back to).</summary>
+    private static bool NrModelPresent() =>
+        File.Exists(Path.Combine(NrData, "dlssnr-small.bin")) || File.Exists(Path.Combine(NrData, "dlssnr.bin"));
+
+    private async void NeuralCheck_Checked(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        if (!await EnsureNrModelAsync()) NeuralCheck.IsChecked = false;
+    }
+
+    /// <summary>
+    /// DLSS 5 on without its model: asks for a DLSS 5 game's nvngx_dlssnr.dll and makes the model from it
+    /// (bin\dlssnr\dlssnr-amd), which larp's network then loads. True when the model is there.
+    /// </summary>
+    private async Task<bool> EnsureNrModelAsync()
+    {
+        if (NrModelPresent()) return true;
+        if (!File.Exists(NrExtractor))
+        {
+            MessageBox.Show("DLSS 5's model is missing, and so is the tool that makes it:\n" + NrExtractor,
+                "CNF-KittyGasm — DLSS 5", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "DLSS 5 Neural Rendering: pick nvngx_dlssnr.dll from a DLSS 5 game (for example War Thunder's win64 folder)",
+            Filter = "DLSS 5 Neural Rendering (nvngx_dlssnr.dll)|nvngx_dlssnr.dll|DLL files (*.dll)|*.dll",
+            CheckFileExists = true,
+        };
+        foreach (var guess in new[]
+                 {
+                     @"C:\Program Files (x86)\Steam\steamapps\common\War Thunder\win64",
+                     Path.Combine(CnfRoot, "nvidia-dlss"),
+                 })
+        {
+            if (File.Exists(Path.Combine(guess, "nvngx_dlssnr.dll"))) { dialog.InitialDirectory = guess; dialog.FileName = "nvngx_dlssnr.dll"; break; }
+        }
+        if (dialog.ShowDialog(this) != true) return false;
+
+        var previous = StatusText.Text;
+        StatusText.Text = "Setting up DLSS 5 from " + dialog.FileName + "…";
+        NeuralCheck.IsEnabled = false;
+        string output;
+        int code;
+        try
+        {
+            Directory.CreateDirectory(NrData);
+            var start = new ProcessStartInfo(NrExtractor)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            start.ArgumentList.Add(dialog.FileName);
+            start.ArgumentList.Add(NrData);
+            using var p = Process.Start(start) ?? throw new InvalidOperationException("the model tool did not start");
+            var stdout = p.StandardOutput.ReadToEndAsync();
+            var stderr = p.StandardError.ReadToEndAsync();
+            await p.WaitForExitAsync();
+            output = ((await stdout) + (await stderr)).Trim();
+            code = p.ExitCode;
+        }
+        catch (Exception ex)
+        {
+            output = ex.Message;
+            code = -1;
+        }
+        finally
+        {
+            NeuralCheck.IsEnabled = File.Exists(NrDll);
+        }
+        if (code == 0 && NrModelPresent())
+        {
+            StatusText.Text = "✓ DLSS 5 Neural Rendering set up from " + dialog.FileName;
+            return true;
+        }
+        StatusText.Text = previous;
+        var lines = output.Split('\n');
+        MessageBox.Show("That file could not be used for DLSS 5:\n\n" + string.Join("\n", lines.Skip(Math.Max(0, lines.Length - 8))) +
+                        "\n\nPick nvngx_dlssnr.dll from a game that has DLSS 5 (version 310.8 or 310.9.16).",
+            "CNF-KittyGasm — DLSS 5", MessageBoxButton.OK, MessageBoxImage.Warning);
+        return false;
+    }
+
     /// <summary>Whether the picked settings use AMD FSR (an FSR 4 upscaler mode or FSR frame generation).</summary>
     private bool FsrWanted()
     {
@@ -644,6 +741,7 @@ public partial class MainWindow : Window
             text = SetPsEnv(text, "LARP_DSTORAGE_PRIORITY", dsPrio);
             text = SetPsEnv(text, "LARP_ANTILAG2", SelectedTag(AntiLagBox) == "1" ? "1" : "0");
             text = SetPsEnv(text, "LARP_XESS_FG", XessMultiplier());
+            text = SetPsEnv(text, "LARP_NR", NeuralCheck.IsChecked == true && File.Exists(NrDll) ? NrDll : "");
             // Past 2x off Intel's cards Intel's own checks are patched in memory (LARP_XESS_UNLOCK): only then.
             var xessUnlock = XessMultiplier() is "3" or "4" && _hardware?.Vendor != GpuVendor.Intel;
             text = SetPsEnv(text, "LARP_XESS_UNLOCK", xessUnlock ? "1" : "0");
@@ -767,6 +865,13 @@ public partial class MainWindow : Window
 
         // FSR picked without AMD's files: offer the download instead of silently running the game's own upscaler.
         if (!await EnsureFsrBeforePlayAsync()) return;
+
+        // DLSS 5 on without its model: ask for the DLSS 5 file; without one, play with DLSS 5 off.
+        if (NeuralCheck.IsChecked == true && !await EnsureNrModelAsync())
+        {
+            NeuralCheck.IsChecked = false;
+            StatusText.Text = "DLSS 5 Neural Rendering is off: no DLSS 5 file was picked.";
+        }
 
         try
         {

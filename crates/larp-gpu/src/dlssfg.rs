@@ -401,6 +401,9 @@ pub fn set_camera_source(source: fn() -> Option<Camera>) {
 /// each generator's answer, and what frame generation starts with.
 pub fn prepare() -> Vec<String> {
     let mut lines = Vec::new();
+    if let Some(line) = crate::nr::prepare() {
+        lines.push(line);
+    }
     for generator in Generator::ALL {
         let _ = OFFERED[generator.index()].get_or_init(|| match generator {
             Generator::Dlss => available_dlss(),

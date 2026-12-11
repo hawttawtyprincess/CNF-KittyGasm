@@ -455,6 +455,34 @@ pub(crate) fn query(ctx: &Context, desc: *mut u8) -> Option<u32> {
 
 /// `FfxApiResourceState` bits as the legacy D3D12 states the runtime's
 /// barriers give them (`ffxGetDX12StateFromResourceState`).
+/// The upscaler's colour, depth and motion vectors for the network
+/// (`crate::nr::before_upscale`), each in the state the title states it
+/// in, which the title's barriers left it in where the dispatch stands.
+fn neural(title: &DispatchUpscale, ctx_flags: u32, title_list: This) {
+    let named = title.resources.map(|r| r.resource as This);
+    let mut frame = None;
+    crate::list::with_state(title_list, |list, _| {
+        let input = |i: usize| {
+            crate::dlss::input_resource(list, named[i]).map(|r| crate::nr::Input {
+                resource: r.clone(),
+                state: legacy_state(title.resources[i].state),
+            })
+        };
+        let Some(colour) = input(0) else { return };
+        frame = Some(crate::nr::Upscaled {
+            colour,
+            depth: input(1),
+            motion: input(2),
+            motion_scale: title.vectors_scale,
+            depth_inverted: ctx_flags & DEPTH_INVERTED != 0,
+            reset: title.reset != 0,
+        });
+    });
+    if let Some(frame) = frame {
+        crate::nr::before_upscale(title_list, frame);
+    }
+}
+
 fn legacy_state(state: u32) -> u32 {
     const MAP: [(u32, u32); 9] = [
         (ffx::STATE_UNORDERED_ACCESS, 0x8),
@@ -505,6 +533,11 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
         return ffx::ERROR;
     };
     let Some(api) = ffx::api(runtime.library) else { return ffx::ERROR };
+    // Neural rendering on the colour first, on the queue between two
+    // halves of the list (`crate::nr`): the dispatch records into the second.
+    if crate::nr::on() {
+        neural(&title, ctx_flags, title_list);
+    }
     let mut code = ffx::ERROR;
     let mut ran = false;
     crate::list::with_state(title_list, |list, state| {

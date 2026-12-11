@@ -4781,7 +4781,14 @@ struct Deferred {
     /// for (`crate::list`'s cut at such a write): its submission signals
     /// the host queue's fence right behind it ([`Host::submit`]).
     ends_at_write: bool,
+    /// Work of another API's for the queue right after this list
+    /// (`crate::list::cut_for_queue`): its submission ends a group here and
+    /// runs it there ([`Host::send_groups`]). Dropped unrun at a reset.
+    queue_job: Option<QueueJob>,
 }
+
+/// What runs on a host queue between two lists ([`Deferred::queue_job`]).
+pub(crate) type QueueJob = Box<dyn FnOnce(&ID3D12CommandQueue) + Send>;
 
 impl Deferred {
     /// Holds `buffer` (`size` bytes of upload memory) until the list is
@@ -4824,6 +4831,7 @@ impl Deferred {
             #[cfg(feature = "diagnostics")]
             fed_reads,
             ends_at_write,
+            queue_job,
         } = self;
         ALIVE[6].fetch_sub(uploads.len() as u64, Ordering::Relaxed);
         ALIVE[7].fetch_sub(*upload_bytes, Ordering::Relaxed);
@@ -4851,6 +4859,7 @@ impl Deferred {
         #[cfg(feature = "diagnostics")]
         fed_reads.reuse();
         *ends_at_write = false;
+        *queue_job = None;
     }
 }
 
@@ -10336,18 +10345,30 @@ impl Host {
         queue: usize,
         lists: &[Option<ID3D12CommandList>],
         ends: &[usize],
+        jobs: Vec<(usize, QueueJob)>,
     ) -> windows::core::Result<(Vec<u64>, u64)> {
         let mut marks = Vec::with_capacity(ends.len());
         let mut start = 0;
+        let mut jobs = jobs.into_iter().peekable();
         for &end in ends {
             crate::cardzones::sending(self, queue);
             // SAFETY: closed lists and our queue.
             unsafe { self.queues[queue].ExecuteCommandLists(&lists[start..end]) };
             marks.push(self.signal(submitted, queue)?);
             crate::queues::marked(queue);
+            // The other API's work behind the group's last list: the queue
+            // waits for it (on the card) before the next group.
+            while let Some((_, job)) = jobs.next_if(|&(at, _)| at <= end) {
+                job(&self.queues[queue]);
+            }
             start = end;
         }
         let last = self.send_lists(submitted, queue, &lists[start..])?;
+        // Behind the submission's last list (after its signal: what reads
+        // its answer comes in a later submission, behind it on the queue).
+        for (_, job) in jobs {
+            job(&self.queues[queue]);
+        }
         Ok((marks, last))
     }
 
@@ -11002,6 +11023,9 @@ impl Host {
         // Where groups of `lists` end ([`Host::send_groups`]), and per run
         // the group its list is in.
         let mut ends: Vec<usize> = Vec::new();
+        // The queue jobs behind lists ([`HostList::set_queue_job`]), by the
+        // place in `lists` they run at.
+        let mut jobs: Vec<(usize, QueueJob)> = Vec::new();
         let mut groups_of: Vec<usize> = Vec::with_capacity(runs.len());
         let any_waits = PLANNED.with(|p| p.borrow().values().any(|v| matches!(v, Planned::Wait(..))));
         for (i, list) in runs.iter().enumerate() {
@@ -11078,8 +11102,18 @@ impl Host {
             // wait for ends a group: the fence is signalled behind it, and
             // the write counts from there, not from the end of the flight.
             groups_of.push(ends.len());
-            if late && list.ends_at_write() {
+            // Work of another API's behind this list ends a group too, and
+            // runs on the queue there ([`Host::send_groups`]).
+            let job = list.take_queue_job();
+            if late && (list.ends_at_write() || job.is_some()) {
                 ends.push(lists.len());
+            }
+            if let Some(job) = job {
+                if late {
+                    jobs.push((lists.len(), job));
+                } else {
+                    crate::nr::dropped();
+                }
             }
         }
         // Copies of the textures the title reads by raw address
@@ -11232,7 +11266,7 @@ impl Host {
                 // thread queued it: the lists may read what any of them
                 // copies.
                 self.behind_copies(queue);
-                self.send_groups(&mut submitted, queue, &lists, &ends)
+                self.send_groups(&mut submitted, queue, &lists, &ends, jobs)
             });
             self.card_sent(queue);
             crate::submitzones::to(crate::submitzones::Place::After);
@@ -12944,6 +12978,17 @@ impl HostList {
     /// Whether [`HostList::end_at_write`] was said since the list's reset.
     pub(crate) fn ends_at_write(&self) -> bool {
         self.deferred().ends_at_write
+    }
+
+    /// `job` runs on the host queue right after this list
+    /// (`crate::list::cut_for_queue`).
+    pub(crate) fn set_queue_job(&self, job: QueueJob) {
+        self.deferred().queue_job = Some(job);
+    }
+
+    /// The job [`HostList::set_queue_job`] gave the list, taken.
+    fn take_queue_job(&self) -> Option<QueueJob> {
+        self.deferred().queue_job.take()
     }
 
     /// A mapped upload buffer of `size` bytes, alive until the list is

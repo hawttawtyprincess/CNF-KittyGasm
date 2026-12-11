@@ -531,6 +531,43 @@ fn cut_with(
     }
 }
 
+/// Work of another API's that has to run on the queue between two places
+/// of list `this` (`crate::nr`): the recording is cut here as at a wait
+/// ([`cut`]), the host list so far closing with `job`, which the host runs
+/// on its queue right after sending that list (`crate::host`); the title's
+/// calls record into a new host list from here on, given what the title
+/// set so far. Whether it was cut: without a new host list the job is
+/// dropped and nothing changes.
+pub(crate) fn cut_for_queue(this: This, job: crate::host::QueueJob) -> bool {
+    if this.is_null() {
+        return false;
+    }
+    // SAFETY: the title passes one of our lists; a list is recorded by one
+    // thread at a time and is not submitted while it records.
+    let list = unsafe { &mut *this.cast_mut().cast::<List>() };
+    let Some(current) = list.host.as_ref() else {
+        return false;
+    };
+    let Some(fresh) = fresh_list() else {
+        return false;
+    };
+    // The title's queries open here go on in the next part.
+    let open = crate::query::hand_over(current);
+    current.set_queue_job(job);
+    current.close();
+    if let Some(done) = list.host.replace(fresh) {
+        let waits = std::mem::take(&mut list.gate);
+        list.earlier.push(Part { waits, host: done });
+    }
+    // What the title set so far, on the new host list.
+    if let Some(host) = list.host.as_ref() {
+        list.state.replay(host);
+        crate::query::take_over(host, open);
+        replay_open_pix_if(list, host, crate::pix::forward_enabled());
+    }
+    true
+}
+
 /// The memory value waits have named, as the 8-byte words they read: a
 /// bottom-of-pipe value write into one of them ends its host list
 /// ([`end_at_write`]). The title waits for values in slots it keeps for
