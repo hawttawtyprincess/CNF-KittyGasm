@@ -1548,6 +1548,7 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
         });
         return None;
     };
+    list.note_rt_read();
     let pool = ready.copies.gpu;
     let found = title.and_then(|title| {
         let tops = TOPS_MAP.read().unwrap_or_else(|e| e.into_inner());
@@ -2277,6 +2278,7 @@ pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
         count(hash, P_DROPPED);
         return false;
     }
+    list.note_rt_read();
     H[H_DISPATCHES].fetch_add(1, Ordering::Relaxed);
     // A slot the title wrote with another view since is let go of here.
     let entries: Vec<(u64, u64)> = heap_slots()
@@ -2921,6 +2923,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             copy_positions.then_some(&ready.copies.pool),
         );
         let pre_barriers = pre_targets.map(uav_barrier_for);
+        l.note_rt_write();
         l.noted_barrier();
         // SAFETY: an open list; both structures (and the process-lifetime positions pool)
         // live while the list holds them.
@@ -4132,6 +4135,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     if !before.is_empty() {
         unsafe { l4.ResourceBarrier(&before) };
     }
+    l.note_rt_write();
     l.used_pipeline("[layer: host ray-tracing builds]");
     // The copies of the positions, from what the builds read.
     if !writes.is_empty() {
