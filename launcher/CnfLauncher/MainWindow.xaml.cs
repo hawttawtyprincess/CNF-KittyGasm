@@ -969,7 +969,6 @@ public partial class MainWindow : Window
         finally
         {
             _running = false;
-            QuitButton.ToolTip = "Quit the launcher";
             QuitButton.IsEnabled = true;
             _lastCrashExitCode = crashCode;
             PlayButton.Content = "▶   Play GTA VI";
@@ -1507,16 +1506,19 @@ public partial class MainWindow : Window
     private void Close_Click(object sender, RoutedEventArgs e) => Close();
 
     /// <summary>
-    /// The bottom ✕: closes the game while it runs (the launcher comes back as it does after any game), else quits
-    /// the launcher. The game is asked to close as its window's ✕ would; one still running 20 s later is ended.
+    /// The bottom ✕: closes this install's game, whichever launcher started it; never the launcher (the top ✕ does
+    /// that). The game is asked to close as its window's ✕ would; one still running 20 s later is ended.
     /// </summary>
     private async void QuitButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!_running)
+        var running = GameProcesses();
+        if (running.Count == 0)
         {
-            Close();
+            StatusText.Foreground = (Brush)FindResource("TextMuted");
+            StatusText.Text = "The game isn't running.";
             return;
         }
+        foreach (var p in running) p.Dispose();
         var answer = MessageBox.Show(this, "Close GTA VI? Progress since the last save is lost.",
             "CNF-KittyGasm", MessageBoxButton.OKCancel, MessageBoxImage.Question);
         if (answer != MessageBoxResult.OK) return;
@@ -1535,6 +1537,12 @@ public partial class MainWindow : Window
         {
             try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
             p.Dispose();
+        }
+        // A game another launcher started: nothing here waits on it, so the button and status come back now.
+        if (!_running)
+        {
+            QuitButton.IsEnabled = true;
+            StatusText.Text = "Game closed.";
         }
     }
 

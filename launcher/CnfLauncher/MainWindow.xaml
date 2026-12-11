@@ -461,7 +461,7 @@
                                                 Click="ClearCacheButton_Click"/>
                                         <Button Content="&#xE7C3;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Style="{StaticResource SecondaryButton}" Width="36" Padding="0,9" Margin="0,0,4,0" ToolTip="Open the game's log" Click="OpenLog_Click"/>
                                         <Button Content="&#xE713;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Style="{StaticResource SecondaryButton}" Width="36" Padding="0,9" Margin="0,0,4,0" ToolTip="Open settings.ini" Click="OpenSettings_Click"/>
-                                        <Button x:Name="QuitButton" Content="&#xE8BB;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Style="{StaticResource SecondaryButton}" Width="36" Padding="0,9" ToolTip="Quit the launcher" Click="QuitButton_Click"/>
+                                        <Button x:Name="QuitButton" Content="&#xE8BB;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Style="{StaticResource SecondaryButton}" Width="36" Padding="0,9" ToolTip="Close the game" Click="QuitButton_Click"/>
                                     </StackPanel>
                                 </Grid>
                             </Grid>
