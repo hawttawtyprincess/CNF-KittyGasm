@@ -14,7 +14,8 @@ Build (Visual Studio 2022 Build Tools, x64):
    `objs.bat` with `FILES` = core\nr_runtime.cpp core\nr_native_plan.cpp core\nr_renodx.cpp pe\nr_pe_log.cpp
    pe\nr_pe_crash.cpp pe\nr_pe_interop.cpp pe\nr_pe_session.cpp pe\nr_pe_bridge.cpp pe\nr_pe_d3d12split.cpp
    pe\nr_pe_config.cpp pe\nr_screenshot.cpp, then `dll.bat`.
-4. Lay out `bin\dlssnr\`: kgnr.dll, dlssnr-amd.ini (`make_ini.py ... --aco`, the add-on file), and
+4. Lay out `bin\dlssnr\`: kgnr.dll, dlssnr-amd.ini (`make_ini.py ... --aco`, the add-on file, with `LocalTone=0`:
+   at 1 the network re-lights small bright lights differently each frame and GTA VI's lit windows flicker), and
    dlssnr-amd\ with shaders\ (the network), aco\{records,shaders,shell-aliases.txt}, and the models
    (dlssnr-small.bin, dlssnr.bin) extracted from your own nvngx_dlssnr.dll by dlssnr_extract_model.
 
