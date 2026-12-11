@@ -10872,12 +10872,13 @@ impl Host {
     /// others. The caller keeps the list and does not reset it before the
     /// submission whose number comes back has finished ([`FINISHED`]); 0 if
     /// it ran and was waited for after all.
-    fn execute_own(&self, list: &HostList) -> u64 {
+    fn execute_own(&self, list: &HostList) -> (u64, u64) {
         late_threads();
         let Some((submitted, sent)) = self.submit(&[list], true, true, crate::queues::GRAPHICS, [0; 2]) else {
-            return 0;
+            return (0, 0);
         };
         let number = sent.number;
+        let fence = sent.fence;
         {
             let mut line = line();
             let Line { line: items, written, by_copy, lists: flying, .. } = &mut *line;
@@ -10922,7 +10923,7 @@ impl Host {
         LINE_MOVED.notify_one();
         RELAY_MOVED.notify_one();
         drop(submitted);
-        number
+        (number, fence)
     }
 
     /// Waits until the thread that lands flights ([`relay_worker`]) has
@@ -16375,11 +16376,15 @@ impl Host {
             let Ok(back) = p.swap_chain.GetBuffer::<ID3D12Resource>(index) else {
                 return None;
             };
-            // Sent ahead ([`late`]) unless the frame is to be
-            // read back at once (a saved or listed frame): then a list of
-            // its own, one whose last flight has finished or a new one.
+            // Only diagnostic listed-frame target/probe dumps require a synchronous
+            // GPU drain on the Present thread; normal screenshots (`wanted(frame)`)
+            // run asynchronously via `capture::enqueue_async`.
+            #[cfg(feature = "diagnostics")]
+            let sync_read = crate::capture::listed(frame);
+            #[cfg(not(feature = "diagnostics"))]
+            let sync_read = false;
             let mut air = 0;
-            let slot = if late() && !read_now {
+            let slot = if late() && !sync_read {
                 let finished = FINISHED.load(Ordering::Acquire);
                 air = p.ahead.iter().filter(|(_, flown)| *flown > finished).count() as u64;
                 p.ahead.iter().position(|(_, flown)| *flown <= finished).or_else(|| {
@@ -16490,15 +16495,15 @@ impl Host {
             to(&mut state, D3D12_RESOURCE_STATE_PRESENT);
             crate::cardzones::layer_close(list);
             copy.close();
-            let flown = match slot {
+            let (flown, fence_value) = match slot {
                 Some(i) => {
-                    let flown = self.execute_own(copy);
+                    let (flown, fence_value) = self.execute_own(copy);
                     p.ahead[i].1 = flown;
-                    flown
+                    (flown, fence_value)
                 }
                 None => {
                     self.execute(&[copy]);
-                    0
+                    (0, 0)
                 }
             };
             #[cfg(feature = "diagnostics")]
@@ -16508,7 +16513,17 @@ impl Host {
                 retire(panel);
             }
             if let Some((buffer, footprint)) = capture {
-                crate::capture::save_read_back(frame, &buffer, &footprint);
+                if fence_value != 0 {
+                    crate::capture::enqueue_async(
+                        frame,
+                        buffer,
+                        footprint,
+                        self.fences[crate::queues::GRAPHICS].clone(),
+                        fence_value,
+                    );
+                } else {
+                    crate::capture::save_read_back(frame, &buffer, &footprint);
+                }
             }
             {
                 let _zone = larp_tracy::zone!("swap chain Present");

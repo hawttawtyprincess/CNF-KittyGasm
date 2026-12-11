@@ -464,9 +464,28 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
 /// before its textures and targets are on the card: the fifth is theirs.
 /// With no figures, it may. What was allowed since the frame's look is
 /// counted with the use: a load makes many copies between two looks.
+/// Cap on 10–16 GiB cards so shadow copies leave ~30% headroom for render
+/// targets, streamed textures, HW-RT structures, and neural rendering without
+/// spilling into shared RAM (`LARP_PLACE_CAP_70=0` restores 80%).
+const PLACE_CAP_70_UP_TO: u64 = 16 << 30;
+
+fn place_cap_70_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var_os("LARP_PLACE_CAP_70").is_none_or(|v| v.to_str().map(str::trim) != Some("0"))
+    })
+}
+
+fn placement_cap(budget: u64) -> u64 {
+    if place_cap_70_enabled() && budget >= SHARE_UNDER && budget <= PLACE_CAP_70_UP_TO {
+        return budget / 10 * 7;
+    }
+    budget / 10 * 8
+}
+
 pub(crate) fn may_place(bytes: u64) -> bool {
     let Some(f) = figures() else { return true };
-    let may = f.used + PLACED_SINCE.load(Relaxed) + bytes <= f.budget / 10 * 8;
+    let may = f.used + PLACED_SINCE.load(Relaxed) + bytes <= placement_cap(f.budget);
     if may {
         PLACED_SINCE.fetch_add(bytes, Relaxed);
     }

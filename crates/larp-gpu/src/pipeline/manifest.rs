@@ -37,6 +37,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+use larp_shader::emit::Strips;
+
 const FILE: &str = "warm-manifest-v1.bin";
 const MAGIC: &[u8; 8] = b"VICMAN01";
 /// The first of the identity's parts: a change of the format or of what a
@@ -48,7 +50,7 @@ const RECORD: usize = 32;
 
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging and this switch itself.
-const RUNTIME_ONLY: [&str; 15] = [
+const RUNTIME_ONLY: &[&str] = &[
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",
@@ -64,6 +66,18 @@ const RUNTIME_ONLY: [&str; 15] = [
     "LARP_TRACY_FINE",
     "LARP_TRACY_WAIT",
     "LARP_WARM_MANIFEST",
+    "LARP_NO_TEARING",
+    "LARP_WEATHER_FIX",
+    "LARP_PERF_OVERLAY",
+    "LARP_SUBRENDER_WORKERS",
+    "LARP_ASYNC_COMPUTE",
+    "LARP_XESS_FG",
+    "LARP_ALIAS_OVERLAP_LIMIT",
+    "LARP_CAPTURE_ON_DEMAND",
+    "LARP_CAPTURE_FULLRES",
+    "LARP_TEX_BLOCK_MB",
+    "LARP_WINDOW_MAPPED_MB",
+    "LARP_PLACE_CAP_70",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
@@ -367,6 +381,8 @@ struct Parts {
     /// The translation's settings ([`translation_settings`]); its sources
     /// are in [`Parts::exe`].
     translation: [u8; 32],
+    /// The screen effects left out (`crate::shader_cache::postfx_asked`).
+    postfx: Strips,
     diagnostics: bool,
     /// The shader replacements (`crate::shader_replace::identity`).
     replacements: [u8; 32],
@@ -394,6 +410,8 @@ impl Parts {
         part(&self.dir);
         part(&self.exe);
         part(&self.translation);
+        let postfx = self.postfx;
+        part(&[postfx.vignette, postfx.gradient, postfx.dof].map(u8::from));
         part(&[u8::from(self.diagnostics)]);
         part(&self.replacements);
         let mut driver = vec![u8::from(self.driver.is_some())];
@@ -427,6 +445,7 @@ fn identity_now(dir: &Path) -> Option<[u8; IDENTITY]> {
         dir: dir.as_os_str().as_encoded_bytes().to_vec(),
         exe,
         translation: translation_settings(),
+        postfx: crate::shader_cache::postfx_asked(),
         diagnostics: cfg!(feature = "diagnostics"),
         replacements: crate::shader_replace::identity(),
         driver: host.and_then(|h| h.nvidia_driver_version()),
@@ -561,6 +580,7 @@ mod tests {
             dir: b"C:/cache/pipelines/blobs-windows-v1-x".to_vec(),
             exe: [1; 32],
             translation: [2; 32],
+            postfx: Strips::default(),
             diagnostics: false,
             replacements: [3; 32],
             driver: Some(61664),
@@ -583,10 +603,13 @@ mod tests {
     #[test]
     fn every_part_changes_the_identity() {
         type Flip = fn(&mut Parts);
-        let flips: [(&str, Flip); 15] = [
+        let flips: [(&str, Flip); 18] = [
             ("dir", |p| p.dir.push(b'2')),
             ("exe", |p| p.exe[31] ^= 1),
             ("translation settings", |p| p.translation[0] ^= 1),
+            ("depth of field left out", |p| p.postfx.dof = true),
+            ("vignette left out", |p| p.postfx.vignette = true),
+            ("dark edges left out", |p| p.postfx.gradient = true),
             ("diagnostics", |p| p.diagnostics = true),
             ("replacements", |p| p.replacements[5] ^= 1),
             ("driver version", |p| p.driver = Some(61665)),

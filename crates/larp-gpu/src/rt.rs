@@ -1002,7 +1002,7 @@ impl Structure {
     fn qword(slot: &(Arc<PostBuild>, u32)) -> u64 {
         // SAFETY: the mapping of a buffer of at least `slot + 1` qwords, alive while `post` is;
         // the card writes it whole.
-        unsafe { std::ptr::read_volatile(slot.0.data.cast::<u64>().add(slot.1 as usize)) }
+        unsafe { std::ptr::read_volatile(slot.0.data().cast::<u64>().add(slot.1 as usize)) }
     }
 
     /// The size a compaction copy recorded now compacts it to, if the card has written it: not
@@ -1033,16 +1033,49 @@ impl Structure {
 /// A layer buffer the host builds of one call write their compacted sizes into
 /// (D3D12 post-build information), a qword a structure built with `ALLOW_COMPACTION`: mapped,
 /// zero until the card has written it. Held by the structures whose sizes it has (read at a
-/// compaction copy) and by the list that writes it.
-struct PostBuild {
+/// compaction copy) and by the list that writes it; returned to [`POST_BUILD_POOL`] on drop
+/// once all GPU lists and structures referencing it have retired.
+struct PostBuildSlot {
     resource: ID3D12Resource,
     data: *mut u8,
+    cap_qwords: u64,
 }
 
-// SAFETY: D3D12 objects are free-threaded; `data` is a persistent mapping only read.
-unsafe impl Send for PostBuild {}
+// SAFETY: D3D12 objects are free-threaded; `data` is a persistent mapping only read/zeroed
+// when exclusively owned.
+unsafe impl Send for PostBuildSlot {}
 // SAFETY: as above.
-unsafe impl Sync for PostBuild {}
+unsafe impl Sync for PostBuildSlot {}
+
+struct PostBuild(Option<PostBuildSlot>);
+
+impl PostBuild {
+    #[inline]
+    fn resource(&self) -> &ID3D12Resource {
+        &self.0.as_ref().expect("PostBuild alive before Drop").resource
+    }
+
+    #[inline]
+    fn data(&self) -> *mut u8 {
+        self.0.as_ref().expect("PostBuild alive before Drop").data
+    }
+}
+
+const POST_BUILD_POOL_MAX: usize = 32;
+const POST_BUILD_MAX_REUSE_QWORDS: u64 = 4096;
+static POST_BUILD_POOL: Mutex<Vec<PostBuildSlot>> = Mutex::new(Vec::new());
+
+impl Drop for PostBuild {
+    fn drop(&mut self) {
+        if let Some(slot) = self.0.take()
+            && slot.cap_qwords <= POST_BUILD_MAX_REUSE_QWORDS
+            && let Ok(mut pool) = POST_BUILD_POOL.lock()
+            && pool.len() < POST_BUILD_POOL_MAX
+        {
+            pool.push(slot);
+        }
+    }
+}
 
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Structure {}
@@ -4134,7 +4167,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         before.push(uav_barrier(None));
     }
     if let Some(p) = &post {
-        before.push(transition(&p.resource, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+        before.push(transition(p.resource(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
     }
     // SAFETY: an open list; the post-build buffer is new, in the common state.
     if !before.is_empty() {
@@ -4152,7 +4185,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     // them; the geometry descriptions live through the calls.
     unsafe {
         // (the post-build buffer's GPU address: a live buffer)
-        let post_gpu = post.as_ref().map_or(0, |p| p.resource.GetGPUVirtualAddress());
+        let post_gpu = post.as_ref().map_or(0, |p| p.resource().GetGPUVirtualAddress());
         // Track scratch and destination intervals written since the last UAV barrier in this
         // batch. When the title supplies overlapping scratch ranges (or two builds in one batch
         // target overlapping destinations), insert a UAV barrier so back-to-back AS builds do not
@@ -4206,14 +4239,31 @@ const ALLOW_COMPACTION: u32 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG
 /// A [`PostBuild`] of `qwords` qwords, zeroed; `None` (counted: no buffer) when it cannot be
 /// made, and then the call's structures have no compacted size.
 fn post_build(qwords: u64) -> Option<Arc<PostBuild>> {
-    let (resource, data) = host()?.shared_scratch(crate::hostmem::Pool::RayTracing, qwords * 8).or_else(|| {
-        C[C_NO_MEMORY].fetch_add(1, Ordering::Relaxed);
-        None
-    })?;
-    crate::host::name(&resource, || "host ray tracing: compacted sizes".into());
-    // SAFETY: the mapping of a buffer of that many bytes.
-    unsafe { std::ptr::write_bytes(data, 0, qwords as usize * 8) };
-    Some(Arc::new(PostBuild { resource, data }))
+    let reused = {
+        let mut pool = POST_BUILD_POOL.lock().unwrap_or_else(|e| e.into_inner());
+        pool.iter()
+            .enumerate()
+            .filter(|(_, s)| s.cap_qwords >= qwords)
+            .min_by_key(|(_, s)| s.cap_qwords)
+            .map(|(idx, _)| idx)
+            .map(|idx| pool.swap_remove(idx))
+    };
+    let slot = match reused {
+        Some(slot) => slot,
+        None => {
+            let cap_qwords = qwords.next_power_of_two().max(32);
+            let (resource, data) =
+                host()?.shared_scratch(crate::hostmem::Pool::RayTracing, cap_qwords * 8).or_else(|| {
+                    C[C_NO_MEMORY].fetch_add(1, Ordering::Relaxed);
+                    None
+                })?;
+            crate::host::name(&resource, || "host ray tracing: compacted sizes".into());
+            PostBuildSlot { resource, data, cap_qwords }
+        }
+    };
+    // SAFETY: the mapping of a buffer of at least `qwords` qwords, exclusively owned here.
+    unsafe { std::ptr::write_bytes(slot.data, 0, qwords as usize * 8) };
+    Some(Arc::new(PostBuild(Some(slot))))
 }
 
 /// After the builds of [`record_jobs`] on `l` (their post-build information
@@ -4234,12 +4284,15 @@ fn give_sizes(
         // SAFETY: an open list; the buffer was written by this list's builds.
         unsafe {
             l.list.ResourceBarrier(&[transition(
-                &post.resource,
+                post.resource(),
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
             )]);
         }
-        l.keep(&post.resource);
+        l.keep(post.resource());
+        // Keep the `Arc<PostBuild>` alive until this command list retires on the GPU so
+        // `Drop` never returns the buffer to `POST_BUILD_POOL` while still in flight.
+        l.hold(Box::new(post.clone()));
     }
     let mut copied = false;
     for (_, k, slot) in descs {
@@ -4266,7 +4319,7 @@ fn give_sizes(
             // the slot remembers its answer for the title's own copy of it into the entry's
             // readback buffer ([`size_copied`]), which is what its CPU reads.
             if crate::regions::owned(dest as usize, 8) {
-                let from = post.data as usize + 8 * *slot as usize;
+                let from = post.data() as usize + 8 * *slot as usize;
                 l.defer_write(dest as *mut u8, crate::queue::Written::Mapped(from), 8);
                 SLOTS.lock().unwrap_or_else(|e| e.into_inner()).insert(dest, (post.clone(), from));
                 continue;
@@ -4280,7 +4333,7 @@ fn give_sizes(
             copy.gpu_writes(l, dest, 8);
             // SAFETY: an open list; both buffers live while the list holds them (the copy is
             // kept by its refresh).
-            unsafe { l.list.CopyBufferRegion(&copy.buffer, copy.offset(dest), &post.resource, 8 * u64::from(*slot), 8) };
+            unsafe { l.list.CopyBufferRegion(&copy.buffer, copy.offset(dest), post.resource(), 8 * u64::from(*slot), 8) };
             copied = true;
             C[C_POST_GIVEN].fetch_add(1, Ordering::Relaxed);
         }

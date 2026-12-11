@@ -243,7 +243,7 @@ impl Pending {
                     }
                     _ => true,
                 };
-                if made.is_some() || passed {
+                if (made.is_some() || passed) && !compute {
                     super::manifest::note(&self.key, name, super::samplers::take_run_own());
                 } else if !checked {
                     super::manifest::forget(&self.key);
@@ -254,7 +254,7 @@ impl Pending {
             || {
                 forget_described();
                 let made = host();
-                if made.is_some() {
+                if made.is_some() && !compute {
                     let name = super::blobs::take_last_name();
                     super::manifest::note(&self.key, name, super::samplers::take_run_own());
                 }

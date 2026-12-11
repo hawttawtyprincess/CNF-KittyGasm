@@ -72,16 +72,10 @@ unsafe extern "C" {
     fn larp_d3d12ma_spares(heaps: *mut c_void, count: u64);
 }
 
-/// The size of a heap of the pools' on a card of 10 GiB or more: textures of
-/// up to this are cut from such heaps (the allocator's own default size for
-/// its heaps).
+/// The size of a heap of the pools' on a card of 10 GiB or more (upstream default).
 pub(crate) const BLOCK: u64 = 64 << 20;
-/// The size of a heap on a smaller card. A heap goes back only when it is
-/// empty, and the title's streamed textures come and go in pieces of a few
-/// megabytes: on a 6 GB card in a drive, 20 heaps of 64 MB held 506 MB of
-/// textures and 773 MB of free space, with the card past its budget by
-/// 820 MB. Half the size leaves half as much stranded in a heap with one
-/// texture left, and lets a heap empty twice as soon.
+/// Smaller 32 MiB D3D12MA texture pool block (Phase 1 default for tighter VRAM fragmentation,
+/// and `#5690` small-card block; override via `LARP_TEX_BLOCK_MB`).
 pub(crate) const SMALL_CARD_BLOCK: u64 = 32 << 20;
 /// Cards under this have heaps of [`SMALL_CARD_BLOCK`].
 const SMALL_CARD: u64 = 10 << 30;
@@ -92,8 +86,25 @@ pub(crate) fn block_for(dedicated: u64) -> u64 {
     if dedicated != 0 && dedicated < SMALL_CARD { SMALL_CARD_BLOCK } else { BLOCK }
 }
 
-/// The heap size chosen at the allocator's making ([`block_for`]).
-static CHOSEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(BLOCK);
+/// Optional env override (`LARP_TEX_BLOCK_MB`, clamped 16..=256 MiB); defaults to 32 MiB
+/// ([`SMALL_CARD_BLOCK`]) on the Phase 1 AMD graphical branch.
+pub(crate) fn block_bytes() -> u64 {
+    static BYTES: OnceLock<u64> = OnceLock::new();
+    *BYTES.get_or_init(|| {
+        if let Some(mb) = std::env::var("LARP_TEX_BLOCK_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+        {
+            let bytes = mb.clamp(16, 256) << 20;
+            tracing::info!(mb = bytes >> 20, "placed textures: pool block size overridden (LARP_TEX_BLOCK_MB)");
+            return bytes;
+        }
+        SMALL_CARD_BLOCK
+    })
+}
+
+/// The heap size chosen at the allocator's making.
+static CHOSEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(SMALL_CARD_BLOCK);
 
 /// The heap size of the pools now.
 pub(crate) fn block() -> u64 {
@@ -125,7 +136,8 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                     let adapter: IDXGIAdapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
                         .EnumAdapterByLuid(host.device.GetAdapterLuid())?;
                     let dedicated = adapter.GetDesc().map_or(0, |d| d.DedicatedVideoMemory as u64);
-                    let block = block_for(dedicated);
+                    let _ = block_for(dedicated);
+                    let block = block_bytes();
                     CHOSEN.store(block, std::sync::atomic::Ordering::Relaxed);
                     let mut allocator = std::ptr::null_mut();
                     larp_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), block, &mut allocator).ok()?;

@@ -236,6 +236,19 @@ pub(crate) fn frame_drew(frame: u64, drawn: u64) {
     }
 }
 
+/// With `LARP_CAPTURE_ON_DEMAND=1`, skip automatic power-of-two frame captures
+/// (`n.is_power_of_two()`) and only capture frames explicitly requested via
+/// `now`, `F7`, `LARP_CAPTURE_FRAMES`, or `LARP_CAPTURE_WORLD`.
+fn on_demand_only() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_CAPTURE_ON_DEMAND").is_some_and(|v| v != "0" && !v.is_empty()))
+}
+
+fn full_res() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_CAPTURE_FULLRES").is_some_and(|v| v != "0" && !v.is_empty()))
+}
+
 /// Whether frame `n` is saved.
 pub(crate) fn wanted(n: u64) -> bool {
     // Before the world, with `LARP_CAPTURE_WORLD`: every 16th frame too
@@ -253,28 +266,64 @@ pub(crate) fn wanted(n: u64) -> bool {
     });
     let first = WORLD.load(std::sync::atomic::Ordering::Relaxed);
     let in_world = world_on() && first != u64::MAX && n > first && (n - first).is_multiple_of(every);
-    folder().is_some() && (n.is_power_of_two() || listed(n) || before_world || in_world)
+    let pow2 = !on_demand_only() && n.is_power_of_two();
+    folder().is_some() && (pow2 || listed(n) || before_world || in_world)
+}
+
+fn write_png_sync(path: &std::path::Path, w: u32, h: u32, raw: &[u8]) {
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut header = Vec::new();
+    header.extend(w.to_be_bytes());
+    header.extend(h.to_be_bytes());
+    header.extend([8, 2, 0, 0, 0]); // 8-bit RGB
+    chunk(&mut png, b"IHDR", &header);
+    let mut compressed = vec![0u8; zlib_rs::compress_bound(raw.len())];
+    let (idat, rc) = zlib_rs::compress_slice(&mut compressed, raw, zlib_rs::DeflateConfig::new(3));
+    debug_assert_eq!(rc, zlib_rs::ReturnCode::Ok);
+    chunk(&mut png, b"IDAT", idat);
+    chunk(&mut png, b"IEND", &[]);
+    match std::fs::write(path, png) {
+        Ok(()) => tracing::trace!(path = %path.display(), "capture: picture saved"),
+        Err(e) => tracing::warn!(error = %e, path = %path.display(), "capture: picture not saved"),
+    }
+}
+
+fn spawn_png_write(name: &str, w: u32, h: u32, raw: Vec<u8>) {
+    let Some(folder) = folder() else { return };
+    let path = folder.join(format!("{name}.png"));
+    let write = move || write_png_sync(&path, w, h, &raw);
+    if let Err(e) = std::thread::Builder::new().name("capture".into()).spawn(write) {
+        tracing::warn!(error = %e, "capture: picture not saved; no thread for it");
+    }
 }
 
 /// Saves 8-bit RGBA or BGRA rows (`pitch` bytes apart) as frame `n`.
+#[allow(dead_code)]
 pub(crate) fn save(n: u64, width: u32, height: u32, pitch: usize, bgra: bool, rows: &[u8]) {
     save_as(&format!("frame-{n}"), width, height, pitch, bgra, rows);
 }
 
-/// Saves 8-bit RGBA or BGRA rows as `<name>.png`, at half size. The rows
-/// are taken here; the picture is compressed and written by a thread of
-/// its own (on the submitting thread that was 18% of its time with every
-/// 8th frame saved: a run's profile).
+/// Saves 8-bit RGBA or BGRA rows as `<name>.png`, at half size (or full size
+/// with `LARP_CAPTURE_FULLRES=1`).
+#[allow(dead_code)]
 fn save_as(name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows: &[u8]) {
-    let Some(folder) = folder() else { return };
-    let (w, h) = ((width / 2).max(1), (height / 2).max(1));
-    // Filter byte 0 per row, then RGB of every other pixel of every other row.
-    let mut raw = Vec::with_capacity((w as usize * 3 + 1) * h as usize);
-    for y in 0..h as usize {
+    if folder().is_none() {
+        return;
+    }
+    let step = if full_res() { 1usize } else { 2usize };
+    let (w, h) = ((width / step as u32).max(1), (height / step as u32).max(1));
+    let raw = pack_rgb8(width, height, pitch, bgra, step, rows);
+    spawn_png_write(name, w, h, raw);
+}
+
+fn pack_rgb8(width: u32, height: u32, pitch: usize, bgra: bool, step: usize, rows: &[u8]) -> Vec<u8> {
+    let (w, h) = ((width / step as u32).max(1) as usize, (height / step as u32).max(1) as usize);
+    let mut raw = Vec::with_capacity((w * 3 + 1) * h);
+    for y in 0..h {
         raw.push(0);
-        let row = &rows[(2 * y).min(height as usize - 1) * pitch..];
-        for x in 0..w as usize {
-            let p = &row[(2 * x).min(width as usize - 1) * 4..][..3];
+        let row = &rows[(step * y).min(height as usize - 1) * pitch..];
+        for x in 0..w {
+            let p = &row[(step * x).min(width as usize - 1) * 4..][..3];
             if bgra {
                 raw.extend([p[2], p[1], p[0]]);
             } else {
@@ -282,27 +331,7 @@ fn save_as(name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows: 
             }
         }
     }
-    let path = folder.join(format!("{name}.png"));
-    let write = move || {
-        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-        let mut header = Vec::new();
-        header.extend(w.to_be_bytes());
-        header.extend(h.to_be_bytes());
-        header.extend([8, 2, 0, 0, 0]); // 8-bit RGB
-        chunk(&mut png, b"IHDR", &header);
-        let mut compressed = vec![0u8; zlib_rs::compress_bound(raw.len())];
-        let (idat, rc) = zlib_rs::compress_slice(&mut compressed, &raw, zlib_rs::DeflateConfig::new(3));
-        debug_assert_eq!(rc, zlib_rs::ReturnCode::Ok);
-        chunk(&mut png, b"IDAT", idat);
-        chunk(&mut png, b"IEND", &[]);
-        match std::fs::write(&path, png) {
-            Ok(()) => tracing::trace!(path = %path.display(), "capture: picture saved"),
-            Err(e) => tracing::warn!(error = %e, path = %path.display(), "capture: picture not saved"),
-        }
-    };
-    if let Err(e) = std::thread::Builder::new().name("capture".into()).spawn(write) {
-        tracing::warn!(error = %e, "capture: picture not saved; no thread for it");
-    }
+    raw
 }
 
 fn chunk(png: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
@@ -410,32 +439,170 @@ fn read_back_of(
     }
 }
 
-/// Saves a frame read back by [`read_back`] (8-bit color only).
+/// Converts a normalized ST.2084 PQ code value `[0, 1]` to tonemapped 8-bit sRGB.
+fn pq_to_srgb_u8(v: f32) -> u8 {
+    const M1: f32 = 2610.0 / 16384.0;
+    const M2: f32 = 2523.0 / 4096.0 * 128.0;
+    const C1: f32 = 3424.0 / 4096.0;
+    const C2: f32 = 2413.0 / 4096.0 * 32.0;
+    const C3: f32 = 2392.0 / 4096.0 * 32.0;
+    let vp = v.clamp(0.0, 1.0).powf(1.0 / M2);
+    let num = (vp - C1).max(0.0);
+    let den = (C2 - C3 * vp).max(1e-6);
+    let nits = (num / den).powf(1.0 / M1) * 10_000.0;
+    let linear = nits / 203.0;
+    let mapped = linear / (1.0 + linear);
+    (mapped.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0 + 0.5) as u8
+}
+
+/// 1,024-entry ST.2084 PQ -> tonemapped sRGB LUT covering all 10-bit values.
+fn pq_lut() -> &'static [u8; 1024] {
+    static LUT: std::sync::OnceLock<[u8; 1024]> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| std::array::from_fn(|i| pq_to_srgb_u8(i as f32 / 1023.0)))
+}
+
+fn pack_pq10(width: u32, height: u32, pitch: usize, step: usize, rows: &[u8]) -> Vec<u8> {
+    let lut = pq_lut();
+    let (w, h) = ((width / step as u32).max(1) as usize, (height / step as u32).max(1) as usize);
+    let mut raw = Vec::with_capacity((w * 3 + 1) * h);
+    for y in 0..h {
+        raw.push(0);
+        let row = &rows[(step * y).min(height as usize - 1) * pitch..];
+        for x in 0..w {
+            let off = (step * x).min(width as usize - 1) * 4;
+            let px = u32::from_le_bytes([row[off], row[off + 1], row[off + 2], row[off + 3]]);
+            raw.push(lut[(px & 0x3FF) as usize]);
+            raw.push(lut[((px >> 10) & 0x3FF) as usize]);
+            raw.push(lut[((px >> 20) & 0x3FF) as usize]);
+        }
+    }
+    raw
+}
+
+fn pack_read_back(
+    buffer: &ID3D12Resource,
+    footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let f = footprint.Footprint;
+    let step = if full_res() { 1usize } else { 2usize };
+    let (w, h) = ((f.Width / step as u32).max(1), (f.Height / step as u32).max(1));
+    let pitch = f.RowPitch as usize;
+    let len = pitch * f.Height as usize;
+    let mut data = std::ptr::null_mut();
+    // SAFETY: caller ensures the copy GPU fence has completed; mapping spans the footprint rows.
+    unsafe {
+        if buffer.Map(0, None, Some(&mut data)).is_err() {
+            return None;
+        }
+        let rows = std::slice::from_raw_parts(data.cast::<u8>(), len);
+        let raw = match f.Format {
+            DXGI_FORMAT_R10G10B10A2_UNORM => Some(pack_pq10(f.Width, f.Height, pitch, step, rows)),
+            DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => {
+                Some(pack_rgb8(f.Width, f.Height, pitch, false, step, rows))
+            }
+            DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => {
+                Some(pack_rgb8(f.Width, f.Height, pitch, true, step, rows))
+            }
+            other => {
+                tracing::warn!(format = other.0, "capture: picture not saved; unsupported colour format");
+                None
+            }
+        };
+        buffer.Unmap(0, None);
+        raw.map(|raw| (w, h, raw))
+    }
+}
+
+/// Saves a frame read back by [`read_back`] (8-bit color and HDR10 `R10G10B10A2_UNORM`)
+/// when the GPU submission has already completed synchronously.
 pub(crate) fn save_read_back(
     frame: u64,
     buffer: &ID3D12Resource,
     footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
 ) {
-    let f = footprint.Footprint;
-    let bgra = match f.Format {
-        DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => false,
-        DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => true,
-        other => {
-            tracing::warn!(format = other.0, "capture: picture not saved; not 8-bit colour");
-            return;
+    if folder().is_none() {
+        return;
+    }
+    if let Some((w, h, raw)) = pack_read_back(buffer, footprint) {
+        spawn_png_write(&format!("frame-{frame}"), w, h, raw);
+    }
+}
+
+struct AsyncCapture {
+    frame: u64,
+    buffer: ID3D12Resource,
+    footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+    fence: ID3D12Fence,
+    fence_value: u64,
+}
+// SAFETY: D3D12 resources and fences are free-threaded COM interfaces.
+unsafe impl Send for AsyncCapture {}
+
+/// Queues a read-back capture to be waited on, converted, compressed, and written
+/// off the Present thread so screenshots do not stall presentation or drain the GPU.
+pub(crate) fn enqueue_async(
+    frame: u64,
+    buffer: ID3D12Resource,
+    footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+    fence: ID3D12Fence,
+    fence_value: u64,
+) {
+    if folder().is_none() {
+        return;
+    }
+    static WORKER: std::sync::OnceLock<Option<std::sync::mpsc::Sender<AsyncCapture>>> =
+        std::sync::OnceLock::new();
+    let tx = WORKER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<AsyncCapture>();
+        match std::thread::Builder::new().name("capture-async".into()).spawn(move || {
+            use windows::Win32::Foundation::CloseHandle;
+            use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+
+            // SAFETY: plain unnamed auto-reset event owned by this worker thread.
+            let event = unsafe { CreateEventW(None, false, false, None) }.ok();
+            while let Ok(job) = rx.recv() {
+                // SAFETY: valid D3D12 fence and event handle.
+                let completed = unsafe {
+                    if job.fence.GetCompletedValue() >= job.fence_value {
+                        true
+                    } else if let Some(ev) = event
+                        && job.fence.SetEventOnCompletion(job.fence_value, ev).is_ok()
+                    {
+                        WaitForSingleObject(ev, 10_000);
+                        job.fence.GetCompletedValue() >= job.fence_value
+                    } else {
+                        false
+                    }
+                };
+                if !completed {
+                    tracing::warn!(
+                        frame = job.frame,
+                        fence_value = job.fence_value,
+                        "capture: async screenshot timed out waiting for GPU copy"
+                    );
+                    continue;
+                }
+                if let Some((w, h, raw)) = pack_read_back(&job.buffer, &job.footprint) {
+                    drop(job.buffer);
+                    if let Some(dir) = folder() {
+                        write_png_sync(&dir.join(format!("frame-{}.png", job.frame)), w, h, &raw);
+                    }
+                }
+            }
+            if let Some(ev) = event {
+                // SAFETY: event created above, no longer used.
+                let _ = unsafe { CloseHandle(ev) };
+            }
+        }) {
+            Ok(_) => Some(tx),
+            Err(e) => {
+                tracing::warn!(error = %e, "capture: async worker thread could not start");
+                None
+            }
         }
-    };
-    let mut data = std::ptr::null_mut();
-    // SAFETY: the copy finished (every submission is waited for); the
-    // mapping spans the footprint's rows.
-    unsafe {
-        if buffer.Map(0, None, Some(&mut data)).is_err() {
-            return;
-        }
-        let len = f.RowPitch as usize * f.Height as usize;
-        let rows = std::slice::from_raw_parts(data.cast::<u8>(), len);
-        save(frame, f.Width, f.Height, f.RowPitch as usize, bgra, rows);
-        buffer.Unmap(0, None);
+    });
+    if let Some(tx) = tx {
+        let _ = tx.send(AsyncCapture { frame, buffer, footprint, fence, fence_value });
     }
 }
 

@@ -342,6 +342,32 @@ fn card_for(size: u64) -> Option<ID3D12Resource> {
 /// A window is mapped while the bytes are under this number and the card
 /// has room by the layer's budget, as for title buffers (`card_for`).
 const WINDOW_MAPPED_MOST: u64 = 4096 << 20;
+const WINDOW_MAPPED_MOST_16G: u64 = 2048 << 20;
+
+/// Maximum bytes of loose shadow windows mapped in VRAM (`GPU_UPLOAD`):
+/// `LARP_WINDOW_MAPPED_MB` overrides (in MiB, capped at 16384); otherwise
+/// 2048 MiB on <=16 GiB cards and 4096 MiB on larger cards.
+fn window_mapped_most() -> u64 {
+    static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MOST.get_or_init(|| {
+        if let Some(mb) = std::env::var("LARP_WINDOW_MAPPED_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+        {
+            let bytes = mb.min(16384) << 20;
+            tracing::info!(mb = bytes >> 20, "shadow windows: mapped VRAM cap overridden (LARP_WINDOW_MAPPED_MB)");
+            return bytes;
+        }
+        let adapter_bytes = host().map_or(0, |h| h.adapter_memory());
+        let bytes = if adapter_bytes > 0 && adapter_bytes <= (16u64 << 30) {
+            WINDOW_MAPPED_MOST_16G
+        } else {
+            WINDOW_MAPPED_MOST
+        };
+        tracing::info!(mb = bytes >> 20, adapter_mb = adapter_bytes >> 20, "shadow windows: mapped VRAM cap");
+        bytes
+    })
+}
 
 /// Mapped windows ([`WINDOW_MAPPED_MOST`]): bytes alive, windows made,
 /// windows left in the PC's memory for room, and declarations of shader
@@ -405,7 +431,7 @@ pub(crate) fn race(kind: usize, what: impl FnOnce() -> String) {
 fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
     let host = host()?;
     let room = crate::cardmem::may_place(size);
-    if !room || MAPPED[0].fetch_add(size, Ordering::Relaxed) + size > WINDOW_MAPPED_MOST {
+    if !room || MAPPED[0].fetch_add(size, Ordering::Relaxed) + size > window_mapped_most() {
         if room {
             MAPPED[0].fetch_sub(size, Ordering::Relaxed);
         }
