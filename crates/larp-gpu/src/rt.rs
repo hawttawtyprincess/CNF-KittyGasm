@@ -3121,7 +3121,7 @@ fn size_job(ready: &Ready, job: &mut Job) {
     for &(g, _, _) in &job.transforms {
         job.geometries[g].Anonymous.Triangles.Transform3x4 = stand_in;
     }
-    for &(g, _, _, _) in &job.decodes {
+    for &(g, _, _, _, _) in &job.decodes {
         job.geometries[g].Anonymous.Triangles.IndexBuffer = stand_in;
     }
     for &(g, _, _, _) in &job.positions {
@@ -3135,7 +3135,7 @@ fn size_job(ready: &Ready, job: &mut Job) {
     for &(g, _, _) in &job.transforms {
         job.geometries[g].Anonymous.Triangles.Transform3x4 = 0;
     }
-    for &(g, _, _, _) in &job.decodes {
+    for &(g, _, _, _, _) in &job.decodes {
         job.geometries[g].Anonymous.Triangles.IndexBuffer = 0;
     }
     for &(g, _, _, _) in &job.positions {
