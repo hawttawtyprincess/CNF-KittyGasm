@@ -372,10 +372,22 @@
                                                 </ComboBox>
                                             </StackPanel>
 
-                                            <StackPanel Grid.Column="2">
-                                                <TextBlock Text="PIPELINE THREADS" Style="{StaticResource FieldLabel}"/>
-                                                <ComboBox x:Name="PipelineThreadsBox" Style="{StaticResource DarkComboBox}"
-                                                          ToolTip="Shader/pipeline compile worker threads (LARP_PRELOAD_THREADS). Default is Full Burst (all logical cores). Lower to 4–10 if pipeline loading causes stutters, high CPU temps, or crashes.">
+                                            <StackPanel Grid.Column="2"
+                                                        ToolTipService.InitialShowDelay="200"
+                                                        ToolTipService.ShowDuration="20000">
+                                                <StackPanel.ToolTip>
+                                                    <ToolTip MaxWidth="340">
+                                                        <TextBlock TextWrapping="Wrap">
+                                                            <Run FontWeight="Bold" Text="Pipeline Compile Threads (LARP_PRELOAD_THREADS)"/><LineBreak/>
+                                                            Controls how many CPU threads compile shaders &amp; pipelines in the background during loading and gameplay.<LineBreak/><LineBreak/>
+                                                            • Full Burst (Default): Uses all logical CPU threads (up to 32) for the fastest shader/pipeline caching.<LineBreak/>
+                                                            • 4–10 Threads: Lower this if pipeline loading causes heavy stutters, high CPU temperatures, system lockups, or driver compiler crashes on your PC.<LineBreak/>
+                                                            • Does not reset or rebuild your shader cache.
+                                                        </TextBlock>
+                                                    </ToolTip>
+                                                </StackPanel.ToolTip>
+                                                <TextBlock Text="PIPELINE THREADS ⓘ" Style="{StaticResource FieldLabel}"/>
+                                                <ComboBox x:Name="PipelineThreadsBox" Style="{StaticResource DarkComboBox}">
                                                     <ComboBoxItem Tag="" Content="Full Burst (Default)"/>
                                                     <ComboBoxItem Tag="2" Content="2 Threads (Lowest)"/>
                                                     <ComboBoxItem Tag="4" Content="4 Threads"/>
