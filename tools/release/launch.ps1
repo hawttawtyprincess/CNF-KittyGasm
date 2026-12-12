@@ -39,6 +39,8 @@ $env:LARP_FSR_PATH = Join-Path $bin 'fsr'
 $env:LARP_XESS_PATH = Join-Path $bin 'xess'
 $env:LARP_XESS_FG = '0'
 $env:LARP_NR = ''
+$env:NR_VRAM_RESERVE_MB = '256'
+$env:NR_VRAM_LOW_MB = '128'
 # 3x and 4x on cards other than Intel's: Intel's checks patched in memory, unsupported by Intel (the launcher
 # sets it for those choices only).
 $env:LARP_XESS_UNLOCK = '0'

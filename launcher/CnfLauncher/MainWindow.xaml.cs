@@ -924,6 +924,16 @@ public partial class MainWindow : Window
             text = SetPsEnv(text, "LARP_NR", NeuralCheck.IsChecked == true && File.Exists(NrDll) && NrModelPresent() ? NrDll : "");
             // Earlier releases' 500 and 800 kept drawn pipelines become 1500 (an update keeps the old launch.ps1).
             if (ReadPsEnv(text, "LARP_KEEP_DRAWN_PIPELINES") is "500" or "800") text = SetPsEnv(text, "LARP_KEEP_DRAWN_PIPELINES", "1500");
+            // Ensure v2.0.2 launch.ps1 fixes reach users updating from v2.0.0/v2.0.1 (where launch.ps1 is preserved).
+            if (ReadPsEnv(text, "LARP_APU_AHEAD") == null) text = SetPsEnv(text, "LARP_APU_AHEAD", "1");
+            if (ReadPsEnv(text, "NR_VRAM_RESERVE_MB") == null) text = SetPsEnv(text, "NR_VRAM_RESERVE_MB", "256");
+            if (ReadPsEnv(text, "NR_VRAM_LOW_MB") == null) text = SetPsEnv(text, "NR_VRAM_LOW_MB", "128");
+            // Gate legacy unconditional --card-budget 11264 behind LARP_NR so 16 GB+ GPUs aren't starved when DLSS 5 is off.
+            text = Regex.Replace(
+                text,
+                @"^(\s*)\$args_\s*\+=\s*@\('--card-budget',\s*'11264'\)",
+                "$1if ($$env:LARP_NR) { $$args_ += @('--card-budget', '11264') }",
+                RegexOptions.Multiline);
             // Past 2x off Intel's cards Intel's own checks are patched in memory (LARP_XESS_UNLOCK): only then.
             var xessUnlock = XessMultiplier() is "3" or "4" && _hardware?.Vendor != GpuVendor.Intel;
             text = SetPsEnv(text, "LARP_XESS_UNLOCK", xessUnlock ? "1" : "0");
@@ -1033,7 +1043,7 @@ public partial class MainWindow : Window
 
     private async void PlayButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_running) return;
+        if (_running || _nrBusy || _updating) return;
 
         // Without the package's own scripts and larp.exe nothing can start: explain instead of failing silently.
         var missingFiles = GameSetup.MissingInstallFiles();
