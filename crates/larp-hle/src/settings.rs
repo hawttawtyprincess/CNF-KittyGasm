@@ -53,6 +53,9 @@ struct Opt {
     /// A change of an option that takes effect at once, waiting for the
     /// manager's next update.
     queued: Option<Pick>,
+    /// Deferred while the F10 menu is open so heavy / frame-resetting changes
+    /// apply together in one batch when F10 closes (no mid-menu freezes).
+    staged: bool,
     /// The title's own value as its blocks carry it where ours is not in
     /// them (read at its first apply for every option).
     title: Option<f64>,
@@ -713,6 +716,7 @@ pub fn load(path: PathBuf) {
             wanted: None,
             running: None,
             queued: None,
+            staged: false,
             title: None,
             env: env(def),
         })
@@ -1390,6 +1394,7 @@ mod tests {
                     wanted: pick,
                     running: pick,
                     queued: None,
+                    staged: false,
                     title: None,
                     env: None,
                 }],
