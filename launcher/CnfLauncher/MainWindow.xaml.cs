@@ -1006,6 +1006,9 @@ public partial class MainWindow : Window
 
         ini = SetIniValue(ini, "picture", "exposure", SelectedTag(ExposureBox));
         ini = SetIniValue(ini, "picture", "motion_blur", MotionBlurCheck.IsChecked == true ? "on" : "off");
+        // Default depth_of_field to off (avoids blurriness) unless the user explicitly picked on/off in F10/settings.ini.
+        if (!Regex.IsMatch(ini, @"^\s*depth_of_field\s*=\s*(?:on|off|1|0)\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+            ini = SetIniValue(ini, "picture", "depth_of_field", "off");
         ini = SetIniValue(ini, "untested", "manual_mip_bias", SharpTexCheck.IsChecked == true ? "-0.5" : "default");
 
         var water = SelectedTag(WaterPresetBox);
