@@ -1136,19 +1136,73 @@ fn compute_sync(sync: u32) -> u32 {
     }
 }
 
+/// Ensures `sync` on a `D3D12_COMMAND_LIST_TYPE_COMPUTE` barrier satisfies every
+/// D3D12 Enhanced Barrier `Sync`/`Access` compatibility rule for `access`.
+fn ensure_compute_sync_for_access(mut sync: u32, access: u32) -> u32 {
+    const SYNC_RAYTRACING: u32 = 0x100;
+    const SYNC_EMIT_POSTBUILD: u32 = 0x4000;
+    const SYNC_CLEAR_UAV: u32 = 0x8000;
+    const SYNC_BUILD_RTAS: u32 = 0x80_0000;
+    const SYNC_COPY_RTAS: u32 = 0x100_0000;
+    const ACCESS_CBV: u32 = 0x2;
+    const ACCESS_RTAS_READ: u32 = 0x4000;
+    const ACCESS_RTAS_WRITE: u32 = 0x8000;
+
+    if access == ACCESS_NO_ACCESS {
+        return SYNC_NONE;
+    }
+    if access == ACCESS_COMMON {
+        return SYNC_ALL;
+    }
+    if sync == SYNC_ALL {
+        return SYNC_ALL;
+    }
+    if (access & (ACCESS_COPY_DEST | ACCESS_COPY_SOURCE)) != 0 && (sync & SYNC_COPY) == 0 {
+        sync |= SYNC_COPY;
+    }
+    if (access & (ACCESS_CBV | ACCESS_SHADER_RESOURCE)) != 0
+        && (sync & (SYNC_COMPUTE_SHADING | SYNC_RAYTRACING)) == 0
+    {
+        sync |= SYNC_COMPUTE_SHADING;
+    }
+    if (access & ACCESS_UNORDERED_ACCESS) != 0
+        && (sync & (SYNC_COMPUTE_SHADING | SYNC_RAYTRACING | SYNC_CLEAR_UAV)) == 0
+    {
+        sync |= SYNC_COMPUTE_SHADING;
+    }
+    if (access & ACCESS_INDIRECT_ARGUMENT) != 0 && (sync & SYNC_EXECUTE_INDIRECT) == 0 {
+        sync |= SYNC_EXECUTE_INDIRECT;
+    }
+    if (access & ACCESS_RTAS_READ) != 0
+        && (sync
+            & (SYNC_COMPUTE_SHADING
+                | SYNC_RAYTRACING
+                | SYNC_BUILD_RTAS
+                | SYNC_COPY_RTAS
+                | SYNC_EMIT_POSTBUILD))
+            == 0
+    {
+        sync |= SYNC_COMPUTE_SHADING;
+    }
+    if (access & ACCESS_RTAS_WRITE) != 0 && (sync & (SYNC_BUILD_RTAS | SYNC_COPY_RTAS)) == 0 {
+        sync |= SYNC_BUILD_RTAS;
+    }
+    sync
+}
+
 /// Sanitizes one `(sync, access)` side of a global barrier for a
 /// `D3D12_COMMAND_LIST_TYPE_COMPUTE` command list.
 fn compute_global_side(sync: u32, access: u32) -> (u32, u32) {
     let sync = compute_sync(sync);
     if sync == SYNC_NONE || access == ACCESS_NO_ACCESS {
-        return (sync, ACCESS_NO_ACCESS);
+        return (SYNC_NONE, ACCESS_NO_ACCESS);
     }
     // Valid on COMPUTE global barriers: COMMON (0), CONSTANT_BUFFER (0x2),
     // UAV (0x10), SRV (0x80), INDIRECT_ARGUMENT (0x200), COPY_DEST (0x400),
     // COPY_SOURCE (0x800), RTAS_READ (0x4000), RTAS_WRITE (0x8000).
     const VALID: u32 = 0x2 | 0x10 | 0x80 | 0x200 | 0x400 | 0x800 | 0x4000 | 0x8000;
     if access == ACCESS_COMMON {
-        return (sync, ACCESS_COMMON);
+        return (SYNC_ALL, ACCESS_COMMON);
     }
     let kept = access & VALID;
     if kept == 0 {
@@ -1156,7 +1210,7 @@ fn compute_global_side(sync: u32, access: u32) -> (u32, u32) {
         // accidentally turn it into ACCESS_COMMON on a compute queue.
         (SYNC_NONE, ACCESS_NO_ACCESS)
     } else {
-        (sync, kept)
+        (ensure_compute_sync_for_access(sync, kept), kept)
     }
 }
 
@@ -1182,14 +1236,17 @@ fn compute_layout(layout: u32) -> u32 {
 /// Sanitizes one `(sync, access, layout)` side of a texture barrier for a
 /// `D3D12_COMMAND_LIST_TYPE_COMPUTE` command list so every `(sync, access, layout)`
 /// combination satisfies D3D12 Enhanced Barrier validation rules.
-fn compute_texture_side(sync: u32, access: u32, layout: u32) -> (u32, u32, u32) {
-    let layout = compute_layout(layout);
+fn compute_texture_side(sync: u32, access: u32, layout: u32, allow_undefined: bool) -> (u32, u32, u32) {
+    let mut layout = compute_layout(layout);
     if layout == LAYOUT_UNDEFINED {
-        return (SYNC_NONE, ACCESS_NO_ACCESS, LAYOUT_UNDEFINED);
+        if allow_undefined {
+            return (SYNC_NONE, ACCESS_NO_ACCESS, LAYOUT_UNDEFINED);
+        }
+        layout = LAYOUT_COMMON;
     }
     let sync = compute_sync(sync);
     if sync == SYNC_NONE || access == ACCESS_NO_ACCESS {
-        return (sync, ACCESS_NO_ACCESS, layout);
+        return (SYNC_NONE, ACCESS_NO_ACCESS, layout);
     }
     // Valid compute-queue texture accesses per layout:
     // 24 = COMPUTE_QUEUE_COMMON, 25 = COMPUTE_QUEUE_GENERIC_READ,
@@ -1207,32 +1264,36 @@ fn compute_texture_side(sync: u32, access: u32, layout: u32) -> (u32, u32, u32) 
     let is_common_layout = matches!(layout, LAYOUT_COMMON | 24);
     if access == ACCESS_COMMON {
         return if is_common_layout {
-            (sync, ACCESS_COMMON, layout)
+            (SYNC_ALL, ACCESS_COMMON, layout)
         } else {
-            (sync, layout_mask, layout)
+            (ensure_compute_sync_for_access(sync, layout_mask), layout_mask, layout)
         };
     }
     let kept = access & layout_mask;
     if kept != 0 {
-        (sync, kept, layout)
+        (ensure_compute_sync_for_access(sync, kept), kept, layout)
     } else if is_common_layout {
-        (sync, ACCESS_COMMON, layout)
+        (SYNC_ALL, ACCESS_COMMON, layout)
     } else {
         // Never emit ACCESS_COMMON (0) with a non-COMMON layout on COMPUTE.
         (SYNC_NONE, ACCESS_NO_ACCESS, layout)
     }
 }
 
-fn sanitize_compute_global(b: &Global) -> Global {
+fn sanitize_compute_global(b: &Global) -> Option<Global> {
     let (sb, ab) = compute_global_side(b.sync[0], b.access[0]);
     let (sa, aa) = compute_global_side(b.sync[1], b.access[1]);
-    Global { sync: [sb, sa], access: [ab, aa] }
+    if sb == SYNC_NONE || sa == SYNC_NONE {
+        return None;
+    }
+    Some(Global { sync: [sb, sa], access: [ab, aa] })
 }
 
 fn sanitize_compute_texture(b: &Texture) -> Texture {
-    let (sb, ab, lb) = compute_texture_side(b.sync[0], b.access[0], b.layout[0]);
-    let (sa, aa, la) = compute_texture_side(b.sync[1], b.access[1], b.layout[1]);
-    Texture { sync: [sb, sa], access: [ab, aa], layout: [lb, la], ..*b }
+    let (sb, ab, lb) = compute_texture_side(b.sync[0], b.access[0], b.layout[0], true);
+    let (sa, aa, la) = compute_texture_side(b.sync[1], b.access[1], b.layout[1], false);
+    let flags = if lb == LAYOUT_UNDEFINED { b.flags } else { 0 };
+    Texture { sync: [sb, sa], access: [ab, aa], layout: [lb, la], flags, ..*b }
 }
 
 /// One `Barrier` call of the global barriers `globals` and the texture
@@ -1242,7 +1303,7 @@ fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Te
         && unsafe { list7.GetType() }
             == windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_COMPUTE;
     if on_compute {
-        let g: Vec<Global> = globals.iter().map(sanitize_compute_global).collect();
+        let g: Vec<Global> = globals.iter().filter_map(sanitize_compute_global).collect();
         let t: Vec<Texture> = textures.iter().map(sanitize_compute_texture).collect();
         let mut groups = [D3D12_BARRIER_GROUP::default(), D3D12_BARRIER_GROUP::default()];
         let mut count = 0;
@@ -1262,8 +1323,10 @@ fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Te
             };
             count += 1;
         }
-        // SAFETY: an open compute list; `g` and `t` outlive the call.
-        unsafe { list7.Barrier(&groups[..count]) };
+        if count > 0 {
+            // SAFETY: an open compute list; `g` and `t` outlive the call.
+            unsafe { list7.Barrier(&groups[..count]) };
+        }
         return;
     }
     let mut groups = [D3D12_BARRIER_GROUP::default(), D3D12_BARRIER_GROUP::default()];
@@ -1325,7 +1388,13 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         #[cfg(feature = "diagnostics")]
         stated(list, read);
         for (texture, &(at, says)) in read.textures.iter().zip(&read.says) {
-            list.stated(&read.copies[at], texture.sub, texture.layout[1], says);
+            let after = if list.compute {
+                let l = compute_layout(texture.layout[1]);
+                if l == LAYOUT_UNDEFINED { LAYOUT_COMMON } else { l }
+            } else {
+                texture.layout[1]
+            };
+            list.stated(&read.copies[at], texture.sub, after, says);
         }
         let twins_out: Vec<_> = read
             .twins
@@ -2051,9 +2120,25 @@ mod tests {
                 flags: 0,
             });
             assert_eq!(t.layout, [compute_u32, compute_u32]);
-            assert_eq!(t.sync, [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING]);
+            let expected_sync = ensure_compute_sync_for_access(SYNC_COMPUTE_SHADING, valid_access);
+            assert_eq!(t.sync, [expected_sync, expected_sync]);
             assert_eq!(t.access, [valid_access, valid_access]);
         }
+
+        // ACCESS_COMMON must pair with SYNC_ALL (never SYNC_COMPUTE_SHADING alone),
+        // and LayoutAfter must never remain LAYOUT_UNDEFINED.
+        let tc = sanitize_compute_texture(&Texture {
+            sync: [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING],
+            access: [ACCESS_COMMON, ACCESS_COMMON],
+            layout: [LAYOUT_COMMON, LAYOUT_UNDEFINED],
+            resource: std::ptr::null_mut(),
+            sub: WHOLE,
+            flags: 1,
+        });
+        assert_eq!(tc.layout, [LAYOUT_COMMON, LAYOUT_COMMON]);
+        assert_eq!(tc.sync, [SYNC_ALL, SYNC_ALL]);
+        assert_eq!(tc.access, [ACCESS_COMMON, ACCESS_COMMON]);
+        assert_eq!(tc.flags, 0);
 
         // Video layouts (16..=17) must not be mis-mapped onto COMPUTE_QUEUE_* layouts.
         assert_eq!(
@@ -2077,14 +2162,15 @@ mod tests {
             assert_eq!(compute_sync(bits), bits, "sync {bits:#x} should be preserved on COMPUTE");
         }
 
-        // Compute global barriers must preserve RTAS read/write accesses and strip video bits.
+        // Compute global barriers must preserve RTAS read/write accesses and drop video-only barriers.
         let rtas_read = D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ.0 as u32;
         let rtas_write = D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE.0 as u32;
         let build_sync = D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE.0 as u32;
         let g = sanitize_compute_global(&Global {
             sync: [build_sync, SYNC_COMPUTE_SHADING],
             access: [rtas_write, rtas_read],
-        });
+        })
+        .expect("valid RTAS compute global barrier");
         assert_eq!(g.sync, [build_sync, SYNC_COMPUTE_SHADING]);
         assert_eq!(g.access, [rtas_write, rtas_read]);
 
@@ -2094,7 +2180,6 @@ mod tests {
             sync: [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING],
             access: [video_access, ACCESS_UNORDERED_ACCESS],
         });
-        assert_eq!(gv.sync, [SYNC_NONE, SYNC_COMPUTE_SHADING]);
-        assert_eq!(gv.access, [ACCESS_NO_ACCESS, ACCESS_UNORDERED_ACCESS]);
+        assert!(gv.is_none(), "no-op video-only global barrier should be dropped on COMPUTE");
     }
 }

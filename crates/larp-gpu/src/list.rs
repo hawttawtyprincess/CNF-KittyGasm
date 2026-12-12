@@ -1903,6 +1903,9 @@ extern "system" fn clear_rtv(
     #[cfg(feature = "diagnostics")]
     crate::passrec::clear(list, record.resource as usize, || format!("colour to {color:?}, {count} rectangles"));
     const RENDER_TARGET: u32 = 0x4;
+    if list.compute {
+        return;
+    }
     let rtv = host.rtv(0, Some(texture), record.desc().as_ref());
     // SAFETY: an open list, a fresh view of a live texture.
     unsafe {
@@ -1952,6 +1955,9 @@ extern "system" fn clear_dsv(
         format!("depth flags {flags:#x} to {depth} stencil {stencil}, {count} rectangles")
     });
     const DEPTH_WRITE: u32 = 0x10;
+    if list.compute {
+        return;
+    }
     uses(list, record.resource, DEPTH_WRITE);
     if crate::resource::depth_and_unordered(record.resource) {
         crate::resource::DEPTH_UNORDERED[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2263,7 +2269,7 @@ extern "system" fn discard_resource(
     let Some(total) = crate::resource::subresource_total(copy.shape()) else {
         return;
     };
-    if total == 0 {
+    if total == 0 || list.compute {
         return;
     }
     let mut clamped: Option<D3D12_DISCARD_REGION> = None;
