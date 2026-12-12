@@ -97,6 +97,7 @@ Write-Host "log:  $log"
 $p = Start-Process -FilePath (Join-Path $bin 'larp.exe') -ArgumentList $args_ -NoNewWindow -PassThru `
     -RedirectStandardOutput $log -RedirectStandardError "$log.err"
 $null = $p.Handle
+try { $p.PriorityClass = 'AboveNormal' } catch {}
 $p.WaitForExit()
 Get-Content "$log.err" | Add-Content $log
 Remove-Item -LiteralPath "$log.err"

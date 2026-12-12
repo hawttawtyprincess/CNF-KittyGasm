@@ -3224,6 +3224,9 @@ fn create() -> windows::core::Result<Host> {
             }
             None => tracing::info!("host device: D3D12 device made"),
         }
+        if let Some(adapter) = adapter.as_ref() {
+            reserve_video_memory(adapter, "startup");
+        }
         Ok(Host {
             device,
             queues: [queue, compute],
@@ -17266,6 +17269,64 @@ pub(crate) fn legal_for(flags: u32, state: u32) -> u32 {
         .fold(state, |s, &(_, _, bits)| s & !bits)
 }
 
+/// Parses `LARP_VRAM_RESERVE`: enabled by default (unset or blank), disabled by `0`/`off`/`false`/`no`.
+fn vram_reserve_flag_on(value: Option<&std::ffi::OsStr>) -> bool {
+    value
+        .and_then(|v| v.to_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .is_none_or(|v| {
+            v != "0"
+                && !v.eq_ignore_ascii_case("off")
+                && !v.eq_ignore_ascii_case("false")
+                && !v.eq_ignore_ascii_case("no")
+        })
+}
+
+/// Whether DXGI local video memory reservation is active (`LARP_VRAM_RESERVE`,
+/// default on for native Windows; off on Wine).
+fn vram_reserve_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| !on_wine() && vram_reserve_flag_on(std::env::var_os("LARP_VRAM_RESERVE").as_deref()))
+}
+
+/// Reserves the OS-allowed floor of local video memory (`AvailableForReservation`)
+/// via `IDXGIAdapter3::SetVideoMemoryReservation` so Windows WDDM demotes
+/// unreserved background desktop apps before evicting our active VRAM allocations.
+fn reserve_video_memory(adapter: &IDXGIAdapter3, reason: &str) {
+    if !vram_reserve_enabled() {
+        return;
+    }
+    let mut own = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+    // SAFETY: plain DXGI query on a live adapter.
+    if unsafe { adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut own) }.is_err() {
+        return;
+    }
+    let target = own.AvailableForReservation;
+    if target == 0 || own.CurrentReservation.abs_diff(target) < (64u64 << 20) {
+        return;
+    }
+    // SAFETY: `target` is bounded by DXGI's own `AvailableForReservation` ceiling.
+    match unsafe { adapter.SetVideoMemoryReservation(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, target) } {
+        Ok(()) => {
+            tracing::info!(
+                reason,
+                reserved_mb = target >> 20,
+                budget_mb = own.Budget >> 20,
+                "host device: reserved local video memory floor via DXGI (LARP_VRAM_RESERVE=0 to disable)"
+            );
+        }
+        Err(error) => {
+            tracing::debug!(
+                reason,
+                %error,
+                requested_mb = target >> 20,
+                "host device: DXGI SetVideoMemoryReservation failed; continuing without reservation"
+            );
+        }
+    }
+}
+
 impl Host {
     /// The card's memory as the system accounts it to this process, in
     /// bytes: the budget and the use of the card's own memory, then of the
@@ -17303,6 +17364,7 @@ impl Host {
                 last[1] >> 20,
                 last[2] >> 20
             );
+            reserve_video_memory(adapter, "budget-change");
             self.log_video_memory("right after that change");
         }
         Some([own.Budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage])
@@ -17408,8 +17470,7 @@ impl Host {
 
     /// Both of the system's memory groups for this process, in bytes: for
     /// the card's own memory and then for the PC's memory shared with the
-    /// card, the budget, the use, what could still be reserved and what
-    /// is reserved (the layer reserves none).
+    /// card, the budget, the use, what could be reserved and what is reserved.
     pub(crate) fn video_memory_groups(&self) -> Option<[[u64; 4]; 2]> {
         let adapter = self.adapter.as_ref()?;
         let mut own = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
@@ -19815,5 +19876,30 @@ mod prelude_sends_tests {
         assert_eq!(target, ["title0", "title1"]);
         assert_eq!(ends, [1]);
         assert_eq!(jobs, [(1, "job")]);
+    }
+}
+
+#[cfg(test)]
+mod vram_reserve_tests {
+    use std::ffi::OsStr;
+
+    use super::vram_reserve_flag_on;
+
+    #[test]
+    fn default_and_truthy_values_enable_reservation() {
+        assert!(vram_reserve_flag_on(None));
+        assert!(vram_reserve_flag_on(Some(OsStr::new(""))));
+        assert!(vram_reserve_flag_on(Some(OsStr::new("   "))));
+        assert!(vram_reserve_flag_on(Some(OsStr::new("1"))));
+        assert!(vram_reserve_flag_on(Some(OsStr::new("true"))));
+    }
+
+    #[test]
+    fn explicit_falsy_values_disable_reservation() {
+        assert!(!vram_reserve_flag_on(Some(OsStr::new("0"))));
+        assert!(!vram_reserve_flag_on(Some(OsStr::new("off"))));
+        assert!(!vram_reserve_flag_on(Some(OsStr::new("OFF"))));
+        assert!(!vram_reserve_flag_on(Some(OsStr::new("false"))));
+        assert!(!vram_reserve_flag_on(Some(OsStr::new("No"))));
     }
 }
