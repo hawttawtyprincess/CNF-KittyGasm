@@ -83,6 +83,8 @@ Set-Location $here
 $args_ = @('run', "`"$title`"", '--execute')
 if ($SeriesS) { $args_ += @('--console', 'series-s') }
 if ($opt['stream_budget'] -ne 'default') { $args_ += @('--stream-budget', $opt['stream_budget']) }
+# Cap card memory at 11 GB ONLY when DLSS 5 (LARP_NR) is active, so its network keeps room without starving 16 GB+ GPUs.
+if ($env:LARP_NR) { $args_ += @('--card-budget', '11264') }
 $args_ += '--'
 if (-not $Intro) { $args_ += '-skipToIIS' }
 Write-Host "game: $title, as an Xbox Series $(if ($SeriesS) { 'S' } else { 'X' })"
