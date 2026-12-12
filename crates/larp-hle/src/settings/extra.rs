@@ -314,6 +314,11 @@ pub(super) fn current(s: &State, i: usize) -> usize {
         // (What shows now: F9 changes it too.)
         return larp_gpu::overlay::perf::size() as usize;
     }
+    if o.key == "controls" {
+        // Always reflect the live active input mode (auto / mnk / pad), whether set by the launcher or switched in F10.
+        let live = crate::modules::gameinput::mouse::controls_mode().as_str();
+        return o.values.iter().position(|(v, _)| *v == live).unwrap_or(0);
+    }
     if o.key == "xess_fg" && fixed(i)
         && let Ok(env) = std::env::var("LARP_XESS_FG")
     {
@@ -345,6 +350,10 @@ fn default_of(o: &Start) -> usize {
 
 /// Whether what goes first (the environment, the command line) fixes the option.
 pub(super) fn fixed(i: usize) -> bool {
+    // `controls` switches live via `set_controls_mode_live` even when `launch.ps1` exports `LARP_CONTROLS`.
+    if STARTS[i].key == "controls" {
+        return false;
+    }
     match STARTS[i].first {
         Some(first) if first.starts_with("--") => std::env::args().any(|a| a == first || a.starts_with(&format!("{first}="))),
         Some(var) => {
@@ -882,5 +891,30 @@ mod tests {
         assert_eq!(controls_value_in(text, "invert_y").as_deref(), Some("0"));
         assert_eq!(controls_value_in(text, "wheel_invert").as_deref(), Some("1"));
         assert_eq!(controls_value_in(text, "vehicle_auto_center"), None);
+    }
+
+    #[test]
+    fn controls_option_is_never_locked_and_tracks_live_mode() {
+        use crate::modules::gameinput::mouse::{ControlsMode, lock_controls_mode_for_test, set_controls_mode_live};
+
+        let _guard = lock_controls_mode_for_test();
+        let idx = STARTS.iter().position(|o| o.key == "controls").expect("controls start option");
+        assert!(!fixed(idx), "controls must stay live-editable in F10 even when LARP_CONTROLS is set");
+
+        let state = State {
+            path: std::path::PathBuf::new(),
+            file: super::super::file::File::parse(""),
+            opts: Vec::new(),
+            menu: super::super::menu::Menu::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        };
+        set_controls_mode_live(ControlsMode::Auto);
+        assert_eq!(STARTS[idx].values[current(&state, idx)].0, "auto");
+        set_controls_mode_live(ControlsMode::Mnk);
+        assert_eq!(STARTS[idx].values[current(&state, idx)].0, "mnk");
+        set_controls_mode_live(ControlsMode::Pad);
+        assert_eq!(STARTS[idx].values[current(&state, idx)].0, "pad");
     }
 }
