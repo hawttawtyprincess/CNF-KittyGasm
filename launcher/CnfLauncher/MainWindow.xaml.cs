@@ -939,6 +939,12 @@ public partial class MainWindow : Window
             if (ReadPsEnv(text, "LARP_APU_AHEAD") == null) text = SetPsEnv(text, "LARP_APU_AHEAD", "1");
             if (ReadPsEnv(text, "NR_VRAM_RESERVE_MB") == null) text = SetPsEnv(text, "NR_VRAM_RESERVE_MB", "256");
             if (ReadPsEnv(text, "NR_VRAM_LOW_MB") == null) text = SetPsEnv(text, "NR_VRAM_LOW_MB", "128");
+            // Migrate legacy LARP_OWNED -> LARP_LICENSES (xstore.rs reads LARP_LICENSES for options.ini add-ons).
+            text = Regex.Replace(
+                text,
+                @"\$env:LARP_OWNED\b",
+                "$$env:LARP_LICENSES",
+                RegexOptions.IgnoreCase);
             // Gate legacy unconditional --card-budget 11264 behind LARP_NR so 16 GB+ GPUs aren't starved when DLSS 5 is off.
             text = Regex.Replace(
                 text,
