@@ -8089,6 +8089,18 @@ impl Host {
         if !inline_copies_on() || copies.is_empty() {
             return false;
         }
+        // When true async compute is active and a compute flight is in flight,
+        // route buffer uploads through `copy_queue` (implicit COMMON promotion/
+        // decay) so `GRAPHICS` never emits explicit `COPY_DEST -> COMMON` or
+        // `ALIASING` barriers on shared buffers (e.g. `fed_heap`) while `COMPUTE`
+        // is reading them, and without stalling `GRAPHICS` behind `COMPUTE`.
+        // SAFETY: `GetCompletedValue` is a plain fence query on our compute fence.
+        if crate::queues::async_compute()
+            && self.signalled[crate::queues::COMPUTE].load(Ordering::Acquire)
+                > unsafe { self.fences[crate::queues::COMPUTE].GetCompletedValue() }
+        {
+            return false;
+        }
         const MAX_INLINE_BYTES: u64 = 4 << 20;
         let total: u64 = copies.iter().map(|c| c.len).sum();
         if total == 0 || total > MAX_INLINE_BYTES {
