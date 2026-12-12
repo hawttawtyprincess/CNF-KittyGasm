@@ -25,7 +25,9 @@ pub(super) struct Place {
     /// Per tab: the row picked (an index into the tab's rows).
     row: Vec<usize>,
     /// Asking whether to reset the tab's options to their defaults.
-    ask_reset: bool,
+    pub(super) ask_reset: bool,
+    /// Asking whether to apply or discard staged changes on Esc/B.
+    pub(super) ask_close: bool,
     /// Choosing a value of the row from its list (Enter opened it): the
     /// value the cursor is on.
     pub(super) choosing: Option<usize>,
@@ -359,6 +361,17 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     let armed = s.menu.note.as_deref() == Some(t("look.restart.again"));
     let quit_armed = s.menu.note.as_deref() == Some(t("look.quit.again"));
     s.menu.note = None;
+    // Unsaved staged changes confirmation on Esc/B: Enter/A applies, Esc/B discards, Space/X stays.
+    if s.menu.look.ask_close {
+        if act & CONFIRM != 0 {
+            menu::close(s);
+        } else if act & BACK != 0 {
+            menu::close_discard(s);
+        } else if act & RESET != 0 {
+            s.menu.look.ask_close = false;
+        }
+        return;
+    }
     // Reset the tab? Yes or no, nothing else.
     if s.menu.look.ask_reset {
         if act & CONFIRM != 0 {
@@ -521,7 +534,11 @@ pub(super) fn act_on(s: &mut State, act: u32) {
             None => {}
         }
     } else if act & BACK != 0 {
-        menu::close(s);
+        if menu::staged_count(s) > 0 {
+            s.menu.look.ask_close = true;
+        } else {
+            menu::close(s);
+        }
     }
 }
 
@@ -571,6 +588,8 @@ struct View {
     foot_note: Option<String>,
     pad: bool,
     ask_reset: bool,
+    ask_close: bool,
+    staged_count: usize,
     see: u8,
     /// The text's own scale (letters and button prompts, not the layout).
     text: f32,
@@ -973,13 +992,13 @@ fn view(s: &State) -> View {
         }
         None => (String::new(), String::new(), Badge::None, Vec::new(), Vec::new()),
     };
-    let staged_count = s.opts.iter().filter(|o| o.staged).count();
+    let staged_count = menu::staged_count(s);
     let foot_note = match &s.menu.note {
         Some(note) => Some(note.clone()),
         None if staged_count > 0 => Some(if staged_count == 1 {
-            "1 change staged — close F10 to apply".to_owned()
+            "1 change staged — F10 apply · Esc discard".to_owned()
         } else {
-            format!("{staged_count} changes staged — close F10 to apply")
+            format!("{staged_count} changes staged — F10 apply · Esc discard")
         }),
         None if pending_any => Some(t("look.pending_restart").to_owned()),
         None => None,
@@ -1000,6 +1019,8 @@ fn view(s: &State) -> View {
         foot_note,
         pad: s.menu.look.pad,
         ask_reset: s.menu.look.ask_reset,
+        ask_close: s.menu.look.ask_close,
+        staged_count,
         see: menu::see(s),
         text: text_size(s).2,
         words: Words {
@@ -1907,6 +1928,36 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
         }
     }
 
+    // In-panel apply/discard confirmation modal on Esc/B with staged changes
+    if v.ask_close {
+        c.rect(geo.x(px0), geo.y(py0), geo.x(px1), geo.y(py1), BG_TOP, 0.96, true);
+        c.outline(geo.x(px0), geo.y(py0), geo.x(px1), geo.y(py1), line_t, CYAN, 0.9);
+        let big = (HEAD_FACE, geo.px(48.0), 700);
+        let mut yy = 385.0;
+        c.text(geo.x(80.0), geo.y(yy), "UNSAVED CHANGES", big, WHITE);
+        yy += 56.0;
+        c.gradient(geo.x(80.0), geo.y(yy + 8.0), geo.x(860.0), geo.y(yy + 11.0), CYAN, PINK);
+        let msg = if v.staged_count == 1 {
+            "1 setting change is staged. Apply it now in one batch, discard it to keep what is running, or stay in the menu.".to_owned()
+        } else {
+            format!(
+                "{} setting changes are staged. Apply them together in one batch, discard them to keep what is running, or stay in the menu.",
+                v.staged_count
+            )
+        };
+        let mut ty = yy + 46.0;
+        for l in c.wrap(&msg, label_font, geo.s(780.0)) {
+            c.text(geo.x(80.0), geo.y(ty), &l, label_font, MUTED);
+            ty += 34.0;
+        }
+        let mut r = geo.x(920.0);
+        r = foot_button(&mut c, geo, r, foot_mid, "DISCARD", 'B', v.pad, foot_px);
+        r -= geo.s(24.0);
+        r = foot_button(&mut c, geo, r, foot_mid, "STAY", 'X', v.pad, foot_px);
+        r -= geo.s(24.0);
+        foot_button(&mut c, geo, r, foot_mid, "APPLY & CLOSE", 'A', v.pad, foot_px);
+    }
+
     // In-panel reset confirmation modal (keeps right half of gameplay clear)
     if v.ask_reset {
         c.rect(geo.x(px0), geo.y(py0), geo.x(px1), geo.y(py1), BG_TOP, 0.96, true);
@@ -2044,6 +2095,45 @@ mod tests {
         assert!(!menu::defer_until_close(by_key("resolution")));
     }
 
+    #[test]
+    fn discard_staged_reverts_wanted_and_file_without_touching_running() {
+        use larp_game::settings::SETTINGS;
+        let idx = SETTINGS.iter().position(|s| s.key == "directional_shadow_quality").unwrap();
+        let mut state = super::super::State {
+            path: std::path::PathBuf::new(),
+            file: super::super::file::File::parse(""),
+            opts: SETTINGS
+                .iter()
+                .map(|def| super::super::Opt {
+                    def,
+                    wanted: Some(1),
+                    running: Some(1),
+                    queued: None,
+                    staged: false,
+                    title: None,
+                    env: None,
+                })
+                .collect(),
+            menu: menu::Menu::default(),
+            manager: None,
+            live: true,
+            applied: true,
+        };
+        state.menu.open = true;
+        menu::change(&mut state, idx, Some(3));
+        assert!(state.opts[idx].staged);
+        assert_eq!(state.opts[idx].wanted, Some(3));
+        assert_eq!(state.opts[idx].running, Some(1));
+        assert_eq!(state.opts[idx].queued, None);
+        assert_eq!(menu::staged_count(&state), 1);
+
+        assert_eq!(menu::discard_staged(&mut state), 1);
+        assert!(!state.opts[idx].staged);
+        assert_eq!(state.opts[idx].wanted, Some(1));
+        assert_eq!(state.opts[idx].queued, None);
+        assert_eq!(menu::staged_count(&state), 0);
+    }
+
     fn sample(ask_reset: bool) -> View {
         let row = |label: &str, control| Line::Row {
             label: label.into(),
@@ -2057,19 +2147,21 @@ mod tests {
         View {
             chinese: false,
             title: "F10  SETTINGS".into(),
-            tabs: vec!["PERFORMANCE".into(), "DISPLAY".into(), "GRAPHICS".into(), "CONTROLS".into()],
+            tabs: vec!["PERFORMANCE".into(), "DISPLAY".into(), "GRAPHICS".into(), "CONTROLS".into(), "SYSTEM".into()],
             tab: 0,
             lines: vec![Line::Heading("UPSCALING".into()), row("Upscaler mode", Control::Choice), row("Frame gen", Control::Switch(true))],
             picked: 1,
             help_title: "UPSCALER MODE".into(),
             help_text: "Some gamer-friendly help text that wraps cleanly inside the card.".into(),
-            badge: Badge::Live,
+            badge: Badge::OnClose,
             options: vec![("Native".into(), false), ("Quality · 1707 × 960".into(), true)],
             choosing: None,
             notes: vec!["Output: 2560 × 1440\tActive".into()],
-            foot_note: Some("Applied preset: Smooth (1% Lows)".into()),
+            foot_note: Some("1 change staged — F10 apply · Esc discard".into()),
             pad: false,
             ask_reset,
+            ask_close: false,
+            staged_count: 1,
             see: 20,
             text: 1.0,
             words: Words {
