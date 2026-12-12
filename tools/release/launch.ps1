@@ -69,6 +69,8 @@ $env:LARP_SOUND_THREADS = '1'
 $env:LARP_APU_AHEAD = '1'
 # Cap pre-pinned previously-drawn graphics pipelines (fewer first-use hitches; 0=off, 1=all, N=first N).
 $env:LARP_KEEP_DRAWN_PIPELINES = '1500'
+# AMD RDNA 3/4: half-precision shortcut for eligible shader ops.
+$env:LARP_F16_SHORT = '1'
 # Input profile: auto (controller + mouse & keyboard seamlessly, custom binds in controls.ini).
 $env:LARP_CONTROLS = 'auto'
 $absent = @(Get-LibrarySets | Where-Object { @(Get-MissingFiles $bin $_).Count } | ForEach-Object { $_.name })

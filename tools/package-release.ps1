@@ -43,7 +43,7 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if (-not $LarpExe) { $LarpExe = Join-Path $repo 'target\release\larp.exe' }
 if (-not $ShaderDir) { $ShaderDir = Join-Path $repo 'target\shader-replace' }
 if (-not $Commit) { $Commit = (git -C $repo rev-parse --short HEAD).Trim() }
-if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Version is like 1.0.8, not $Version" }
+if ($Version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') { throw "Version is like 1.0.8 or 2.1.0-beta.1, not $Version" }
 foreach ($p in $BaseFull, $LauncherExe, $LarpExe, $ShaderDir) { if (-not (Test-Path -LiteralPath $p)) { throw "not found: $p" } }
 if ((Test-Path -LiteralPath $Out) -and (Get-ChildItem -LiteralPath $Out -Force | Select-Object -First 1)) { throw "$Out is not empty" }
 New-Item -ItemType Directory -Force $Out | Out-Null
