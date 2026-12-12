@@ -11635,6 +11635,11 @@ impl Host {
         }
         crate::submitzones::to(crate::submitzones::Place::CardBefore);
         let card = self.card_before(runs, flown, queue, prelude_sends.as_mut());
+        // Send `card.check` in an ExecuteCommandLists call of its own so any
+        // buffer promoted to COPY_DEST by an earlier list decays back to COMMON
+        // before `card.check` reads it as a root SRV (avoids D3D12 debug layer
+        // #538 and AMD 0x887A0006 device hangs on both async and sync paths).
+        let check_at = card.as_ref().and_then(|c| c.check.as_ref()).map(|_| lists.len());
         if let Some(check) = card.as_ref().and_then(|c| c.check.clone()) {
             lists.push(Some(check));
         }
@@ -11678,6 +11683,12 @@ impl Host {
                     self.behind_fetch();
                     order
                 });
+                if let Some(at) = check_at
+                    && at > 0
+                    && ends.last().copied() != Some(at)
+                {
+                    ends.push(at);
+                }
                 if let Some(ref mut prelude) = prelude_sends {
                     prelude.prepend_into(&mut lists, &mut ends, &mut jobs);
                 }
@@ -11732,16 +11743,34 @@ impl Host {
         // Diagnostics: each list on its own, timed (`LARP_GPU_TIMING`).
         #[cfg(feature = "diagnostics")]
         let groups: Vec<&[Option<ID3D12CommandList>]> = if timing_on() {
-            firsts
+            let end = check_at.filter(|&at| at > 0).unwrap_or(lists.len());
+            let mut g: Vec<&[Option<ID3D12CommandList>]> = firsts
                 .iter()
-                .zip(firsts.iter().skip(1).chain([&lists.len()]))
+                .zip(firsts.iter().skip(1).chain([&end]))
                 .map(|(&a, &b)| &lists[a..b])
-                .collect()
+                .collect();
+            if end < lists.len() {
+                g.push(&lists[end..]);
+            }
+            g
+        } else if let Some(at) = check_at
+            && at > 0
+        {
+            vec![&lists[..at], &lists[at..]]
         } else {
             vec![&lists[..]]
         };
+        // The compare list in an ExecuteCommandLists call of its own (see `check_at`).
         #[cfg(not(feature = "diagnostics"))]
-        let groups = [&lists[..]];
+        let (groups_buf, groups_len): ([&[Option<ID3D12CommandList>]; 2], usize) = if let Some(at) = check_at
+            && at > 0
+        {
+            ([&lists[..at], &lists[at..]], 2)
+        } else {
+            ([&lists[..], &[]], 1)
+        };
+        #[cfg(not(feature = "diagnostics"))]
+        let groups = &groups_buf[..groups_len];
         crate::submitzones::to(crate::submitzones::Place::Sync);
         submitting(2, runs.len());
         crate::vmcalls::set(crate::vmcalls::Phase::Card);
@@ -11769,7 +11798,7 @@ impl Host {
                         // and nothing said which lists were on the card.
                         #[cfg(feature = "diagnostics")]
                         if WaitForSingleObject(self.event, 5000) == windows::Win32::Foundation::WAIT_TIMEOUT {
-                            let held = if timing_on() { &runs[i..=i] } else { &runs[..] };
+                            let held = if timing_on() && i < runs.len() { &runs[i..=i] } else { &runs[..] };
                             tracing::warn!(lists = held.len(), submission = this_submission, "host submission: not finished after 5 s; its lists follow");
                             for (n, run) in held.iter().enumerate() {
                                 let pipelines = run.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -11802,7 +11831,7 @@ impl Host {
             // of copies in the card's memory, with the last): every
             // command's time on the card goes to the sums by pipeline.
             #[cfg(feature = "diagnostics")]
-            if timing_on() {
+            if timing_on() && i < runs.len() {
                 // SAFETY: a plain query.
                 let frequency = unsafe { self.queues[crate::queues::GRAPHICS].GetTimestampFrequency() }.unwrap_or(1);
                 let mut timed = 0.0;

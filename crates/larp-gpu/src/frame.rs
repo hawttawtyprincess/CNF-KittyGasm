@@ -37,12 +37,14 @@ static FRAME: AtomicU64 = AtomicU64::new(0);
 /// When the last frame began, for even pacing ([`even_pacing`]).
 static LAST_BEGIN: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// `LARP_EVEN_PACING=1`: frames begin at least one interval apart, never
-/// sooner to catch up (see [`wait`]). Off unless set. (Zelbrad/VIda-LARP 6426a77.)
+/// `LARP_EVEN_PACING`: frames begin at least one interval apart, never
+/// sooner to catch up (see [`wait`]). Enabled by default; set `0`/`false`/`off`
+/// to disable.
 fn even_pacing() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_EVEN_PACING").is_ok_and(|v| v.trim() == "1");
+        let on = !std::env::var("LARP_EVEN_PACING")
+            .is_ok_and(|v| matches!(v.trim(), "0" | "false" | "off"));
         if on {
             tracing::info!("frame pacing: even (a frame begins at least one interval after the last, never sooner to catch up)");
         }

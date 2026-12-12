@@ -42,8 +42,8 @@
 //! What was given up is counted in every build and said with the account's
 //! line ([`line`]).
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use crate::hostmem::Pool;
@@ -150,9 +150,16 @@ struct Look {
     at: Option<Instant>,
     figures: Option<Figures>,
     heaps: u64,
+    governor: DynamicGovernor,
 }
 
-static LOOK: Mutex<Look> = Mutex::new(Look { frame: 0, at: None, figures: None, heaps: 0 });
+static LOOK: Mutex<Look> = Mutex::new(Look {
+    frame: 0,
+    at: None,
+    figures: None,
+    heaps: 0,
+    governor: DynamicGovernor::new(),
+});
 
 /// The figures of this frame and the streamed textures' heaps' bytes at the
 /// look that gave them; the system is asked at the first call of a frame
@@ -177,13 +184,35 @@ fn look() -> (Option<Figures>, u64) {
     });
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
     PLACED_SINCE.store(0, Relaxed);
-    (l.frame, l.at) = (frame, Some(Instant::now()));
+    let now = Instant::now();
+    (l.frame, l.at) = (frame, Some(now));
     add(LOOKS, 1);
     if l.figures.is_some_and(|f| f.used > f.target()) {
         add(LOOKS_OVER, 1);
     }
     let (figures, heaps) = (l.figures, l.heaps);
+    let gov_change = if dynamic_vram_enabled() {
+        l.governor.step(figures, now)
+    } else {
+        None
+    };
     drop(l);
+    if let Some((old_stage, new_stage, reason)) = gov_change {
+        let (max_dim, tex_drop) = stage_policy(new_stage);
+        DYNAMIC_STAGE.store(new_stage, Relaxed);
+        AUTO_MAX_TEX_DIM.store(max_dim, Relaxed);
+        AUTO_TEXTURE_DROP.store(u64::from(tex_drop), Relaxed);
+        tracing::info!(
+            old_stage,
+            new_stage,
+            max_tex_dim = max_dim,
+            auto_texture_drop = tex_drop,
+            used_mb = figures.map_or(0, |f| f.used >> 20),
+            target_mb = figures.map_or(0, |f| f.target() >> 20),
+            budget_mb = figures.map_or(0, |f| f.budget >> 20),
+            "card memory: dynamic VRAM stage {old_stage} -> {new_stage} (max_tex_dim={max_dim}, drop=-{tex_drop}; {reason})"
+        );
+    }
     crate::texheap::keep_spares(spare_blocks(figures));
     (figures, heaps)
 }
@@ -222,6 +251,158 @@ pub(crate) fn figures() -> Option<Figures> {
 /// levels through its own jobs and sets its own views. Textures loaded
 /// whole with their resource have no bands and keep every level.
 static TEXTURE_DROP: AtomicU64 = AtomicU64::new(0);
+static AUTO_TEXTURE_DROP: AtomicU64 = AtomicU64::new(0);
+static AUTO_MAX_TEX_DIM: AtomicU32 = AtomicU32::new(0);
+static DYNAMIC_STAGE: AtomicU32 = AtomicU32::new(0);
+static DYNAMIC_VRAM_ON: OnceLock<bool> = OnceLock::new();
+
+const MAX_DYNAMIC_STAGE: u32 = 4;
+const HARD_OVER_BUDGET_HOLD: Duration = Duration::from_secs(2);
+const HARD_OVER_BUDGET_COOLDOWN: Duration = Duration::from_secs(4);
+const SOFT_OVER_TARGET_HOLD: Duration = Duration::from_secs(5);
+const SOFT_OVER_TARGET_COOLDOWN: Duration = Duration::from_secs(6);
+const RECOVERY_HOLD: Duration = Duration::from_secs(15);
+const RECOVERY_COOLDOWN: Duration = Duration::from_secs(10);
+const RECOVERY_MARGIN_MIN: u64 = 512 << 20;
+const RECOVERY_MARGIN_MAX: u64 = 1024 << 20;
+
+pub(crate) const fn stage_policy(stage: u32) -> (u32, u32) {
+    match stage {
+        0 => (0, 0),
+        1 => (2048, 1),
+        2 => (1024, 1),
+        3 => (1024, 2),
+        _ => (512, 2),
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DynamicGovernor {
+    stage: u32,
+    over_budget_since: Option<Instant>,
+    over_target_since: Option<Instant>,
+    under_recovery_since: Option<Instant>,
+    last_change: Option<Instant>,
+}
+
+impl DynamicGovernor {
+    const fn new() -> Self {
+        Self {
+            stage: 0,
+            over_budget_since: None,
+            over_target_since: None,
+            under_recovery_since: None,
+            last_change: None,
+        }
+    }
+
+    fn reset_sustained(&mut self) {
+        self.over_budget_since = None;
+        self.over_target_since = None;
+        self.under_recovery_since = None;
+    }
+
+    fn cooldown_elapsed(&self, now: Instant, cooldown: Duration) -> bool {
+        self.last_change
+            .is_none_or(|last| now.saturating_duration_since(last) >= cooldown)
+    }
+
+    fn step(
+        &mut self,
+        figures: Option<Figures>,
+        now: Instant,
+    ) -> Option<(u32, u32, &'static str)> {
+        let Some(f) = figures.filter(|f| f.budget > 0) else {
+            self.reset_sustained();
+            return None;
+        };
+
+        let target = f.target();
+        if f.used > f.budget {
+            self.under_recovery_since = None;
+            self.over_target_since.get_or_insert(now);
+            let since = *self.over_budget_since.get_or_insert(now);
+            if self.stage < MAX_DYNAMIC_STAGE
+                && now.saturating_duration_since(since) >= HARD_OVER_BUDGET_HOLD
+                && self.cooldown_elapsed(now, HARD_OVER_BUDGET_COOLDOWN)
+            {
+                let old = self.stage;
+                self.stage += 1;
+                self.reset_sustained();
+                self.last_change = Some(now);
+                return Some((old, self.stage, "over DXGI budget"));
+            }
+            return None;
+        }
+
+        if f.used > target {
+            self.over_budget_since = None;
+            self.under_recovery_since = None;
+            let since = *self.over_target_since.get_or_insert(now);
+            if self.stage < MAX_DYNAMIC_STAGE
+                && now.saturating_duration_since(since) >= SOFT_OVER_TARGET_HOLD
+                && self.cooldown_elapsed(now, SOFT_OVER_TARGET_COOLDOWN)
+            {
+                let old = self.stage;
+                self.stage += 1;
+                self.reset_sustained();
+                self.last_change = Some(now);
+                return Some((old, self.stage, "sustained over VRAM target"));
+            }
+            return None;
+        }
+
+        self.over_budget_since = None;
+        self.over_target_since = None;
+        let recovery_margin = (f.budget / 6).clamp(RECOVERY_MARGIN_MIN, RECOVERY_MARGIN_MAX);
+        if f.used.saturating_add(recovery_margin) <= f.budget {
+            if self.stage > 0 {
+                let since = *self.under_recovery_since.get_or_insert(now);
+                if now.saturating_duration_since(since) >= RECOVERY_HOLD
+                    && self.cooldown_elapsed(now, RECOVERY_COOLDOWN)
+                {
+                    let old = self.stage;
+                    self.stage -= 1;
+                    self.under_recovery_since = None;
+                    self.last_change = Some(now);
+                    return Some((old, self.stage, "VRAM headroom recovered"));
+                }
+            } else {
+                self.under_recovery_since = None;
+            }
+        } else {
+            self.under_recovery_since = None;
+        }
+        None
+    }
+}
+
+/// Whether the dynamic DXGI VRAM pressure governor (`LARP_DYNAMIC_VRAM`) is enabled.
+/// Honors explicit `1/true/on/yes` or `0/false/off/no`. When unset,
+/// automatically enables on tighter `<= 10.5 GiB` cards while leaving
+/// 12–16+ GB cards untouched.
+pub fn dynamic_vram_enabled() -> bool {
+    *DYNAMIC_VRAM_ON.get_or_init(|| {
+        let (on, auto_detected) = match std::env::var("LARP_DYNAMIC_VRAM").ok() {
+            Some(v) => {
+                let s = v.trim().to_ascii_lowercase();
+                if matches!(s.as_str(), "1" | "true" | "on" | "yes") {
+                    (true, false)
+                } else {
+                    (false, false)
+                }
+            }
+            None => {
+                let tight_vram = crate::host::host_if_initialized()
+                    .and_then(|h| h.video_memory())
+                    .is_some_and(|[system, ..]| system > 0 && system <= (10_752 << 20));
+                (tight_vram, tight_vram)
+            }
+        };
+        tracing::info!(on, auto_detected, "card memory: dynamic VRAM texture governor (LARP_DYNAMIC_VRAM)");
+        on
+    })
+}
 
 /// Whether the title's band choice is the layer's (`stream_band` placed).
 static TEXTURE_DROP_PLACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -239,9 +420,27 @@ pub fn ask_texture_drop(levels: u32) {
 const MOST_TEXTURE_DROP: u32 = 2;
 
 /// The levels below the title's choice; read at every band the title
-/// chooses.
+/// chooses (`max(user, auto)` clamped to `0..=2`).
 pub fn texture_drop() -> u32 {
-    TEXTURE_DROP.load(Relaxed) as u32
+    TEXTURE_DROP
+        .load(Relaxed)
+        .max(AUTO_TEXTURE_DROP.load(Relaxed))
+        .min(u64::from(MOST_TEXTURE_DROP)) as u32
+}
+
+#[allow(dead_code)]
+pub fn auto_texture_drop() -> u32 {
+    AUTO_TEXTURE_DROP.load(Relaxed).min(u64::from(MOST_TEXTURE_DROP)) as u32
+}
+
+#[allow(dead_code)]
+pub fn dynamic_stage() -> u32 {
+    DYNAMIC_STAGE.load(Relaxed).min(MAX_DYNAMIC_STAGE)
+}
+
+#[allow(dead_code)]
+pub fn auto_max_tex_dim() -> u32 {
+    AUTO_MAX_TEX_DIM.load(Relaxed)
 }
 
 /// The levels below the title's choice for a texture the title put in

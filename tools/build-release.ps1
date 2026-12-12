@@ -14,6 +14,7 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
 
 $flags = @(
+    "-Ctarget-cpu=x86-64-v3"
     "--remap-path-prefix=$(Join-Path $cargoHome 'registry\src')=crates"
     "--remap-path-prefix=$(Join-Path $cargoHome 'git\checkouts')=git"
     "--remap-path-prefix=$repo=larp"

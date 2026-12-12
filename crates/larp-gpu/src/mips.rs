@@ -628,15 +628,26 @@ struct Mips {
 static MIPS: Mutex<Option<Mips>> = Mutex::new(None);
 
 fn with_mips<R>(f: impl FnOnce(&mut Mips) -> R) -> R {
-    let (ret, evicted) = {
+    let (ret, evicted, evicted_bytes) = {
         let mut g = MIPS.lock().unwrap_or_else(|e| e.into_inner());
         let m = g.get_or_insert_with(Mips::default);
         let ret = f(m);
-        let evicted = std::mem::take(&mut m.store.evicted);
-        (ret, evicted)
+        let (evicted, evicted_bytes) = if m.store.evicted.is_empty() {
+            (Vec::new(), 0)
+        } else {
+            (
+                std::mem::take(&mut m.store.evicted),
+                std::mem::take(&mut m.store.evicted_bytes),
+            )
+        };
+        (ret, evicted, evicted_bytes)
     };
-    // Drop evicted kept textures (and their `Arc<Hosted>` retirements) outside `MIPS`.
-    drop(evicted);
+    // Retire evicted kept textures off-thread with accurate byte accounting so
+    // `ID3D12Resource::Release` / D3D12MA frees never stall `with_mips` or the
+    // render thread and `REAPER_BYTE_BUDGET` stays accurate.
+    if !evicted.is_empty() {
+        crate::host::retire_release(usize::try_from(evicted_bytes).unwrap_or(usize::MAX), evicted);
+    }
     ret
 }
 
@@ -1756,13 +1767,17 @@ struct Store {
     looked: Option<u64>,
     /// The kept-side ceiling at that look (zero without a budget).
     limit: u64,
-    /// Evicted entries staged to be dropped after releasing `MIPS`.
+    /// Evicted entries staged to be retired off-thread after releasing `MIPS`.
     evicted: Vec<Stored>,
+    /// Total VRAM bytes of textures currently queued in `evicted`.
+    evicted_bytes: u64,
 }
 
 impl Store {
     fn insert_entry(&mut self, name: Name, stored: Stored) {
         if let Some(old) = self.by_name.insert(name, stored) {
+            let old_bytes = if old.bytes > 0 { old.bytes } else { old.hosted.bytes().unwrap_or(0) };
+            self.evicted_bytes = self.evicted_bytes.saturating_add(old_bytes);
             self.evicted.push(old);
         }
         let levels = self.by_content.entry((name.path, name.index)).or_default();
@@ -1810,6 +1825,7 @@ impl Store {
                 self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
                 self.going.push_back((crate::host::started(), frame, s.bytes));
                 add(SUPERSEDED, 1);
+                self.evicted_bytes = self.evicted_bytes.saturating_add(s.bytes);
                 self.evicted.push(s);
             }
         }
@@ -1967,6 +1983,7 @@ impl Store {
         crate::cardmem::add(crate::cardmem::KEPT_DROPPED, 1);
         crate::cardmem::add(crate::cardmem::KEPT_DROPPED_BYTES, bytes);
         // Defer dropping `Stored` (and retiring `Arc<Hosted>`) until `MIPS` is unlocked.
+        self.evicted_bytes = self.evicted_bytes.saturating_add(bytes);
         self.evicted.push(s);
         Some(bytes)
     }
