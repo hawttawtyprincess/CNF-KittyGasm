@@ -2013,17 +2013,23 @@ pub(crate) fn reset_defaults() -> Result<PathBuf, String> {
     })
 }
 
-/// KittyGasm's Standard FPS preset: the Classic PC defaults with crouch on
-/// Shift and sprint on Ctrl, kept as a custom profile.
+/// KittyGasm's Standard FPS preset: the Classic PC defaults with crouch (B,
+/// INI key `reload`) on Shift and sprint (LS, INI key `crouch`) on Ctrl,
+/// keeping jump (A, INI key `sprint`) on Space, saved as a custom profile.
+fn apply_standard_fps(text: &mut String, entries: &mut HashMap<String, String>) {
+    apply_profile_to(text, entries, Profile::Classic);
+    *text = upsert_ini_key(text, "reload", &["b"], "Shift");
+    *text = upsert_ini_key(text, "crouch", &["ls"], "Ctrl");
+    *entries = parse_ini_text(text);
+}
+
 pub(crate) fn reset_standard_fps() -> Result<PathBuf, String> {
     mutate_and_save(|s| {
         let mut text = default_controls_ini_text(s.keyboard_driving);
         let mut entries = parse_ini_text(&text);
-        apply_profile_to(&mut text, &mut entries, Profile::Classic);
-        text = upsert_ini_key(&text, "crouch", &["ls"], "Shift");
-        text = upsert_ini_key(&text, "sprint", &["a"], "Ctrl");
+        apply_standard_fps(&mut text, &mut entries);
         s.raw_text = text;
-        s.entries = parse_ini_text(&s.raw_text);
+        s.entries = entries;
         s.sens = 1.0;
         s.invert_y = false;
         s.wheel_invert = false;
@@ -3942,6 +3948,21 @@ mod tests {
         // On foot G walks (no pad button) and H is only headlights in a vehicle.
         assert_eq!(press(b'G'), 0);
         assert_eq!(press(b'H'), 0);
+    }
+
+    #[test]
+    fn standard_fps_preset_swaps_crouch_and_sprint_without_breaking_jump() {
+        let mut text = default_controls_ini_text(true);
+        let mut entries = parse_ini_text(&text);
+        apply_standard_fps(&mut text, &mut entries);
+        let b = build_bindings(&entries);
+        let press = |vk: u8| eval_buttons(&b, &[ks(vk)], 0, Seat::None, false, false);
+        // Space stays Jump (A), Shift is Crouch (B), Ctrl is Sprint (LS) with no overlap.
+        assert_eq!(press(0x20), A);
+        assert_eq!(press(0x10), B);
+        assert_eq!(press(0xA0), B);
+        assert_eq!(press(0x11), LEFT_STICK);
+        assert_eq!(press(0xA2), LEFT_STICK);
     }
 
     #[test]
