@@ -269,10 +269,15 @@ public partial class MainWindow : Window
             var dsWorkersRaw = ReadPsEnv(launchText, "LARP_DSTORAGE_WORKERS");
             var preloadThreads = (ReadPsEnv(launchText, "LARP_PRELOAD_THREADS") ?? "").Trim();
             var antiLag = ReadPsEnv(launchText, "LARP_ANTILAG2") ?? "0";
+            var hwRt = (ReadPsEnv(launchText, "LARP_HW_RT") ?? "1").Trim();
 
             SelectTag(DisplayModeBox, displayMode, "borderless");
             SelectTag(ControlsBox, controls, "auto");
             SkipIntroCheck.IsChecked = skipIntro;
+            HwRtCheck.IsChecked = hwRt != "0"
+                && !hwRt.Equals("off", StringComparison.OrdinalIgnoreCase)
+                && !hwRt.Equals("false", StringComparison.OrdinalIgnoreCase)
+                && !hwRt.Equals("no", StringComparison.OrdinalIgnoreCase);
             SelectTag(StreamingBox, InferStreamingTag(dsWorkersRaw), "auto");
             SelectTag(PipelineThreadsBox, preloadThreads, "");
             SelectTag(AntiLagBox, antiLag == "1" ? "1" : "0", "0");
@@ -931,6 +936,7 @@ public partial class MainWindow : Window
             text = SetPsEnv(text, "LARP_DSTORAGE_PRIORITY", dsPrio);
             text = SetPsEnv(text, "LARP_PRELOAD_THREADS", SelectedTag(PipelineThreadsBox));
             text = SetPsEnv(text, "LARP_ANTILAG2", SelectedTag(AntiLagBox) == "1" ? "1" : "0");
+            text = SetPsEnv(text, "LARP_HW_RT", HwRtCheck.IsChecked == true ? "1" : "0");
             text = SetPsEnv(text, "LARP_XESS_FG", XessMultiplier());
             text = SetPsEnv(text, "LARP_NR", NeuralCheck.IsChecked == true && File.Exists(NrDll) && NrModelPresent() ? NrDll : "");
             // Earlier releases' 500 and 800 kept drawn pipelines become 1500 (an update keeps the old launch.ps1).
@@ -1334,6 +1340,7 @@ public partial class MainWindow : Window
             SharpTexCheck.IsChecked = preset.SharpTextures;
             MotionBlurCheck.IsChecked = preset.MotionBlur;
             SkipIntroCheck.IsChecked = preset.SkipIntro;
+            HwRtCheck.IsChecked = _hardware == null || _hardware.VramGiB > 8.5;
             UpdateFrameGenEnabled();
         }
         finally
