@@ -72,7 +72,7 @@ $env:LARP_KEEP_DRAWN_PIPELINES = '1500'
 # Input profile: auto (controller + mouse & keyboard seamlessly, custom binds in controls.ini).
 $env:LARP_CONTROLS = 'auto'
 $absent = @(Get-LibrarySets | Where-Object { @(Get-MissingFiles $bin $_).Count } | ForEach-Object { $_.name })
-if ($owned.Count) { $env:LARP_OWNED = ($owned | ForEach-Object { $Addons[$_].id }) -join ',' }
+if ($owned.Count) { $env:LARP_LICENSES = ($owned | ForEach-Object { $Addons[$_].id }) -join ',' }
 
 $logs = Join-Path $here 'logs'
 New-Item -ItemType Directory -Force $env:LARP_CACHE_DIR, $env:LARP_DATA_DIR, $logs | Out-Null
