@@ -156,7 +156,7 @@ struct Rebind {
 
 #[derive(Default)]
 pub(super) struct Menu {
-    open: bool,
+    pub(super) open: bool,
     page: usize,
     /// Per page: the option the cursor is on and the first one shown.
     cursor: [usize; PAGE_COUNT],
@@ -655,8 +655,19 @@ pub(super) fn quit(s: &mut State) {
 
 pub(super) fn close(s: &mut State) {
     apply_staged(s);
+    close_inner(s);
+}
+
+pub(super) fn close_discard(s: &mut State) {
+    discard_staged(s);
+    close_inner(s);
+}
+
+fn close_inner(s: &mut State) {
     s.menu.open = false;
     s.menu.look.choosing = None;
+    s.menu.look.ask_reset = false;
+    s.menu.look.ask_close = false;
     super::set_menu_open(false);
     s.menu.edit = None;
     s.menu.rebind = None;
@@ -1155,6 +1166,32 @@ pub(super) fn defer_until_close(def: &larp_game::settings::Setting) -> bool {
         Target::Field { .. } if def.key == "gamma" => false,
         _ => true,
     }
+}
+
+/// Number of deferred changes currently staged while the F10 menu is open.
+pub(super) fn staged_count(s: &State) -> usize {
+    s.opts.iter().filter(|o| o.staged).count()
+}
+
+/// Discards all deferred changes staged while the F10 menu was open, reverting
+/// `wanted` and the in-memory file back to what is currently running (no disk
+/// write and no game reset).
+pub(super) fn discard_staged(s: &mut State) -> usize {
+    let mut discarded = 0usize;
+    for opt in &mut s.opts {
+        if !opt.staged {
+            continue;
+        }
+        opt.staged = false;
+        opt.wanted = opt.running;
+        let text = opt.running.map_or("default", |i| opt.def.choices[i].text);
+        s.file.set(opt.def.key, text, opt.def.page);
+        discarded += 1;
+    }
+    if discarded > 0 {
+        println!("settings       menu: discarded {discarded} staged change(s)");
+    }
+    discarded
 }
 
 /// Flushes every deferred change staged while the F10 menu was open in a
