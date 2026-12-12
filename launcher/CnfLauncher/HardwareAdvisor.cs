@@ -236,6 +236,16 @@ internal static class HardwareAdvisor
                 notes.Add("4K monitor + 8 GB VRAM: set 1080p Exclusive Fullscreen for clean 2x integer scaling without 4K VRAM overhead.");
             }
         }
+        else if (hw.IsUltrawide && hw.DisplayWidth >= 5120 && hw.DisplayHeight >= 1440 && useSeriesX && hw.Tier is GpuTier.Ultra or GpuTier.High)
+        {
+            resolution = "5120x1440";
+            displayMode = "borderless";
+        }
+        else if (hw.IsUltrawide && hw.DisplayWidth >= 3440 && hw.DisplayHeight >= 1440 && useSeriesX && hw.Tier >= GpuTier.Mid)
+        {
+            resolution = "3440x1440";
+            displayMode = "borderless";
+        }
         else if (hw.DisplayHeight >= 1440 && hw.DisplayWidth >= 2560)
         {
             if (hw.Tier >= GpuTier.Mid)
@@ -266,7 +276,12 @@ internal static class HardwareAdvisor
         }
 
         if (hw.IsUltrawide)
-            notes.Add($"Ultrawide display ({hw.DisplayWidth}×{hw.DisplayHeight}) detected — using standard 16:9 {resolution} for clean HUD alignment.");
+        {
+            if (resolution is "3440x1440" or "5120x1440")
+                notes.Add($"Native ultrawide ({resolution}) enabled for your {hw.DisplayWidth}×{hw.DisplayHeight} display.");
+            else
+                notes.Add($"Ultrawide display ({hw.DisplayWidth}×{hw.DisplayHeight}) detected — using {resolution} for your GPU/VRAM tier (native 3440×1440 / 5120×1440 available in the Resolution dropdown).");
+        }
         if (hw.DisplayScalePercent > 100 && hw.Is4K && resolution == "3840x2160")
             notes.Add($"Windows {hw.DisplayScalePercent}% DPI scaling detected on 4K display — matched native 3840×2160 output with upscaling.");
 
@@ -277,12 +292,14 @@ internal static class HardwareAdvisor
 
         string upMode = (hw.Tier, resolution) switch
         {
-            (GpuTier.Ultra, "3840x2160") => "quality",
+            (GpuTier.Ultra, "3840x2160" or "5120x1440") => "quality",
             (GpuTier.Ultra, _) => "native",
             (GpuTier.High, "3840x2160") => "performance",
+            (GpuTier.High, "5120x1440") => "balanced",
             (GpuTier.High, "1920x1080") => "ultra quality",
             (GpuTier.High, _) => "quality",
             (GpuTier.Mid, "1920x1080") => "ultra quality",
+            (GpuTier.Mid, "3440x1440") => "balanced",
             (GpuTier.Mid, _) => "quality",
             (GpuTier.Entry, "2560x1440") => "balanced",
             (GpuTier.Entry, _) => "quality",
@@ -300,7 +317,7 @@ internal static class HardwareAdvisor
         };
 
         // 4. Frame rate cap (respects monitor refresh rate too: 40 FPS shines on 120Hz+/VRR, 30 FPS is rock-steady on 60Hz/4K)
-        var frameRate = (hw.Tier is GpuTier.Ultra or GpuTier.High) && resolution != "3840x2160" && hw.DisplayRefreshHz >= 75
+        var frameRate = (hw.Tier is GpuTier.Ultra or GpuTier.High) && resolution is not ("3840x2160" or "5120x1440") && hw.DisplayRefreshHz >= 75
             ? "40"
             : "30";
 

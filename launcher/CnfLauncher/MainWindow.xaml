@@ -258,6 +258,8 @@
                                             <TextBlock Text="RESOLUTION" Style="{StaticResource FieldLabel}"/>
                                             <ComboBox x:Name="ResolutionBox" Style="{StaticResource DarkComboBox}">
                                                 <ComboBoxItem Tag="2560x1440" Content="2560 × 1440 (1440p)"/>
+                                                <ComboBoxItem Tag="3440x1440" Content="3440 × 1440 (21:9 Ultrawide)"/>
+                                                <ComboBoxItem Tag="5120x1440" Content="5120 × 1440 (32:9 Super Ultrawide)"/>
                                                 <ComboBoxItem Tag="3840x2160" Content="3840 × 2160 (4K)"/>
                                                 <ComboBoxItem Tag="1920x1080" Content="1920 × 1080 (1080p)"/>
                                                 <ComboBoxItem Tag="1664x936" Content="1664 × 936"/>

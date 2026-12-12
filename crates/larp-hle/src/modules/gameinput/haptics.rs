@@ -205,6 +205,22 @@ fn push_from_mixer(state: &Mutex<Option<Ring>>, contended_blocks: &AtomicUsize, 
     }
 }
 
+/// Smooth soft-knee limiter for haptic actuator output: linear below `0.7` so subtle
+/// surface textures stay crisp, then smoothly saturates loud peaks toward `±1.0` instead
+/// of harsh square-wave clipping at high gains (+14 to +20 dB).
+#[inline]
+fn soft_limit(x: f32) -> f32 {
+    const KNEE: f32 = 0.7;
+    const HEADROOM: f32 = 1.0 - KNEE;
+    let abs = x.abs();
+    if abs <= KNEE {
+        x
+    } else {
+        let excess = (abs - KNEE) / HEADROOM;
+        x.signum() * (KNEE + HEADROOM * excess.tanh())
+    }
+}
+
 /// Writes `frames` (stereo, before gain) into `out`, an interleaved buffer of
 /// `channels` channels, on channels 3 and 4; every other channel is zero.
 fn interleave(frames: &[[f32; 2]], gain: f32, channels: usize, out: &mut [f32]) {
@@ -213,8 +229,8 @@ fn interleave(frames: &[[f32; 2]], gain: f32, channels: usize, out: &mut [f32]) 
         return;
     }
     for (frame, o) in frames.iter().zip(out.chunks_exact_mut(channels)) {
-        o[2] = (frame[0] * gain).clamp(-1.0, 1.0);
-        o[3] = (frame[1] * gain).clamp(-1.0, 1.0);
+        o[2] = soft_limit(frame[0] * gain);
+        o[3] = soft_limit(frame[1] * gain);
     }
 }
 
@@ -566,9 +582,10 @@ mod player {
     use std::time::{Duration, Instant};
 
     use windows::Win32::Foundation::PROPERTYKEY;
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     use windows::Win32::Media::Audio::{
         AUDCLNT_SHAREMODE_SHARED, DEVICE_STATE_ACTIVE, IAudioClient, IAudioRenderClient, IMMDevice,
-        IMMDeviceEnumerator, MMDeviceEnumerator, eRender,
+        IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eRender,
     };
     use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
     use windows::Win32::System::Com::{
@@ -747,6 +764,30 @@ mod player {
             }
             let size = client.GetBufferSize()?;
             let render: IAudioRenderClient = client.GetService()?;
+            // Ensure neither the WASAPI session nor the Windows DualSense speaker endpoint
+            // is silently attenuating/muting the 4-channel actuator output (Windows frequently
+            // defaults USB DualSense Speakers to ~50%, cutting 10-18 dB of haptic punch).
+            if let Ok(session_vol) = client.GetService::<ISimpleAudioVolume>() {
+                let _ = session_vol.SetMute(false, std::ptr::null());
+                let _ = session_vol.SetMasterVolume(1.0, std::ptr::null());
+            }
+            let keep_vol = std::env::var("LARP_HAPTICS_KEEP_VOL")
+                .ok()
+                .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"));
+            if let Ok(ep_vol) = device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
+                let prev_vol = ep_vol.GetMasterVolumeLevelScalar().unwrap_or(1.0);
+                let prev_muted = ep_vol.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+                if !keep_vol && (prev_muted || prev_vol < 0.99) {
+                    let _ = ep_vol.SetMute(false, std::ptr::null());
+                    let _ = ep_vol.SetMasterVolumeLevelScalar(1.0, std::ptr::null());
+                    tracing::info!(
+                        name,
+                        prev_volume_pct = (prev_vol * 100.0).round() as u32,
+                        prev_muted,
+                        "haptics: raised DualSense Windows endpoint volume to 100% for full actuator output (LARP_HAPTICS_KEEP_VOL=1 to skip)"
+                    );
+                }
+            }
             client.Start()?;
             tracing::info!(
                 name,
@@ -891,7 +932,9 @@ mod tests {
     fn interleaves_on_channels_3_and_4() {
         let mut out = [9.0f32; 8];
         interleave(&[[0.1, -0.2], [0.5, 0.9]], 2.0, 4, &mut out);
-        assert_eq!(out, [0.0, 0.0, 0.2, -0.4, 0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(out[..6], [0.0, 0.0, 0.2, -0.4, 0.0, 0.0]);
+        // Above the 0.7 knee, peaks soft-limit smoothly within (0.7, 1.0].
+        assert!(out[6] > 0.9 && out[6] < out[7] && out[7] <= 1.0, "out={out:?}");
         // Fewer than 4 channels: nothing is played.
         let mut out = [9.0f32; 4];
         interleave(&[[0.1, 0.2], [0.3, 0.4]], 1.0, 2, &mut out);
@@ -988,5 +1031,17 @@ mod tests {
         set_gain_db(f32::NAN);
         set_gain_db(f32::INFINITY);
         assert!((f32::from_bits(GAIN.load(Ordering::Relaxed)) - min_scale).abs() < 1e-5);
+    }
+
+    #[test]
+    fn soft_limit_is_linear_below_knee_and_bounded_above() {
+        assert_eq!(soft_limit(0.0), 0.0);
+        assert!((soft_limit(0.5) - 0.5).abs() < 1e-6);
+        assert!((soft_limit(-0.7) - (-0.7)).abs() < 1e-6);
+        let mid = soft_limit(1.0);
+        let high = soft_limit(4.0);
+        assert!(mid > 0.7 && mid < 1.0, "mid={mid}");
+        assert!(high > mid && high <= 1.0, "high={high}");
+        assert!((soft_limit(-4.0) + high).abs() < 1e-6);
     }
 }

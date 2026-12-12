@@ -214,8 +214,8 @@ impl Cmd {
     }
 }
 
-/// Whether commands run after the enqueue by our thread: `LARP_APU_AHEAD=1`
-/// (off by default; from dasidk/bandaid).
+/// Whether commands run after the enqueue by our thread: `LARP_APU_AHEAD`
+/// (on by default in KittyGasm; `0`/`off`/`false`/`no` disables).
 fn ahead_on() -> bool {
     #[cfg(test)]
     if let Some(on) = tests::AHEAD.get() {
@@ -223,7 +223,11 @@ fn ahead_on() -> bool {
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_APU_AHEAD").is_ok_and(|v| matches!(v.trim(), "1" | "on"));
+        let on = std::env::var("LARP_APU_AHEAD")
+            .ok()
+            .map(|v| v.trim().to_ascii_lowercase())
+            .filter(|v| !v.is_empty())
+            .is_none_or(|v| !matches!(v.as_str(), "0" | "off" | "false" | "no"));
         tracing::info!(
             ahead = on,
             "audio decoder: commands {} (LARP_APU_AHEAD)",

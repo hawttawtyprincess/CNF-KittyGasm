@@ -2568,7 +2568,7 @@ pub fn host_float_bits() -> u32 {
     if let Some(bits) = TEST_HOST_FLOAT_BITS.get() {
         return bits & 0b1111;
     }
-    static ASKED: std::sync::OnceLock<(u32, u32, bool)> = std::sync::OnceLock::new();
+    static ASKED: std::sync::OnceLock<(u32, u32, Option<bool>)> = std::sync::OnceLock::new();
     let (nv_bits, amd_bits, f16_short) = *ASKED.get_or_init(|| {
         let parse_mask = |name: &str, max_mask: u32, on_default: u32| -> u32 {
             std::env::var(name)
@@ -2587,8 +2587,17 @@ pub fn host_float_bits() -> u32 {
         };
         let nv = parse_mask("LARP_HOST_FLOAT", 0b111, 0b111);
         let amd = parse_mask("LARP_AMD_HOST_FLOAT", 0b1111, 0b1111);
-        let f16 = std::env::var("LARP_F16_SHORT").ok().is_some_and(|v| {
-            matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
+        let f16 = std::env::var("LARP_F16_SHORT").ok().and_then(|v| {
+            let s = v.trim().to_ascii_lowercase();
+            if s.is_empty() {
+                None
+            } else if matches!(s.as_str(), "0" | "off" | "false" | "no") {
+                Some(false)
+            } else if matches!(s.as_str(), "1" | "on" | "true" | "yes") {
+                Some(true)
+            } else {
+                None
+            }
         });
         (nv, amd, f16)
     });
@@ -2598,7 +2607,8 @@ pub fn host_float_bits() -> u32 {
     } else {
         amd_bits & 0b1111
     };
-    if f16_short { base | 0b1000 } else { base }
+    let use_f16 = f16_short.unwrap_or_else(host_is_amd);
+    if use_f16 { base | 0b1000 } else { base }
 }
 
 #[cfg(test)]
