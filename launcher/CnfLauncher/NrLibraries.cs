@@ -1,6 +1,7 @@
 using System.IO;
 using System.IO.Compression;
 using System.Net.Http;
+using System.Security.Cryptography;
 
 namespace CnfLauncher;
 
@@ -16,6 +17,14 @@ internal static class NrLibraries
 {
     private const string BaseUrl =
         "https://github.com/" + Updater.RepoOwner + "/" + Updater.RepoName + "/releases/download/v2.0.0";
+
+    private const string ExtractorBaseUrl =
+        "https://github.com/" + Updater.RepoOwner + "/DLSSNR-AMD/releases/download/v0.0.6-kg2-extract";
+
+    private static readonly (string Name, string Sha256, long Size)[] ExtractorFiles =
+    {
+        ("dlssnr_extract_model.exe", "76df50263ef00a0c5158d7fde725cdbb3f2d80d233044c0a2dd24061a9615c2b", 469_504),
+    };
 
     /// <summary>On-demand download URL for nvngx_dlssnr.dll (downloaded only when the user clicks Download Runtime).</summary>
     internal const string RuntimeUrl =
@@ -47,6 +56,35 @@ internal static class NrLibraries
         var zip = Path.Combine(temp, Files[0].Name);
         await Task.Run(() => ZipFile.ExtractToDirectory(zip, bin, overwriteFiles: true), ct);
         try { Directory.Delete(temp, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        await DownloadExtractorAsync(cnfRoot, new Progress<int>(_ => { }), ct);
+    }
+
+    internal static string ExtractorPath(string cnfRoot) =>
+        Path.Combine(cnfRoot, "bin", "dlssnr", "model-tools", ExtractorFiles[0].Name);
+
+    /// <summary>True when bin\dlssnr\model-tools\dlssnr_extract_model.exe matches the forked extractor SHA-256.</summary>
+    internal static bool IsExtractorCurrent(string cnfRoot)
+    {
+        var path = ExtractorPath(cnfRoot);
+        if (!File.Exists(path)) return false;
+        try
+        {
+            using var fs = File.OpenRead(path);
+            var actual = Convert.ToHexString(SHA256.HashData(fs));
+            return actual.Equals(ExtractorFiles[0].Sha256, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
+    /// <summary>
+    /// Downloads the patched MIT dlssnr_extract_model.exe from our DLSSNR-AMD fork release, verified by SHA-256
+    /// before replacing bin\dlssnr\model-tools\dlssnr_extract_model.exe.
+    /// </summary>
+    internal static Task DownloadExtractorAsync(string cnfRoot, IProgress<int> percent, CancellationToken ct = default)
+    {
+        var dir = Path.Combine(cnfRoot, "bin", "dlssnr", "model-tools");
+        return VerifiedDownload.FetchAsync(ExtractorBaseUrl, ExtractorFiles, dir, percent, ct);
     }
 
     /// <summary>
