@@ -36,8 +36,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{
-    A, B, DOWN, KeyState, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PADS, Packets, PadState, RIGHT,
-    RIGHT_SHOULDER, RIGHT_STICK, Rumbler, Source, UP, VIEW, X, Y, host, lock,
+    A, B, DOWN, GUIDE, KeyState, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PADS, Packets, PadState,
+    RIGHT, RIGHT_SHOULDER, RIGHT_STICK, Rumbler, Source, UP, VIEW, X, Y, host, lock,
 };
 
 /// The thread's period. XInput is read at each poll (`super::POLL`, 8 ms);
@@ -62,15 +62,16 @@ const SDL_INIT_GAMEPAD: u32 = 0x2000;
 
 /// `SDL_GamepadButton` by position (south: Xbox A, PlayStation cross), and
 /// our bit for it. Touchpad click (20) maps to `VIEW` alongside Back (4),
-/// matching native PlayStation HID (`super::playstation`). Not given to the
-/// title: guide, paddles, misc.
-const BUTTONS: [(c_int, u32); 15] = [
+/// matching native PlayStation HID (`super::playstation`). Guide (5) maps to
+/// host-only `GUIDE` (F10 menu toggle; masked out before title readings).
+const BUTTONS: [(c_int, u32); 16] = [
     (0, A), // south
     (1, B), // east
     (2, X), // west
     (3, Y), // north
     (4, VIEW),
-    (6, MENU), // start
+    (5, GUIDE), // Xbox Guide / PS / Home (host-only F10 toggle)
+    (6, MENU),  // start
     (7, LEFT_STICK),
     (8, RIGHT_STICK),
     (9, LEFT_SHOULDER),
@@ -708,8 +709,10 @@ mod tests {
 
     #[test]
     fn unmapped_sdl_buttons_do_not_leak_bits() {
-        // Guide (5), Misc1 (15), Paddles (16..=19), Misc2+ (21..=25).
-        assert_eq!(buttons_from(|b| matches!(b, 5 | 15..=19 | 21..=25)), 0);
+        // Guide (5) maps to host-only GUIDE (F10 toggle).
+        assert_eq!(buttons_from(|b| b == 5), GUIDE);
+        // Misc1 (15), Paddles (16..=19), Misc2+ (21..=25) stay unmapped.
+        assert_eq!(buttons_from(|b| matches!(b, 15..=19 | 21..=25)), 0);
         assert_eq!(buttons_from(|b| b == 0 || b == 6 || b == 20), A | MENU | VIEW);
     }
 

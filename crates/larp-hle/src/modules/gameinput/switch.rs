@@ -32,7 +32,7 @@
 //! where the pads come from XInput and HID.
 
 use super::{
-    A, B, DOWN, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PadState, RIGHT, RIGHT_SHOULDER,
+    A, B, DOWN, GUIDE, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PadState, RIGHT, RIGHT_SHOULDER,
     RIGHT_STICK, UP, VIEW, X, Y,
 };
 
@@ -111,8 +111,9 @@ const STANDARD: u8 = 0x30;
 
 /// Button bytes of the standard report (right, shared, left), their masks
 /// and our bits. The D-pad is the left byte's low nibble; ZL and ZR (0x80
-/// in the left and right bytes) are triggers, read apart.
-const BUTTONS: [(usize, u8, u32); 14] = [
+/// in the left and right bytes) are triggers, read apart. Home (0x10) maps
+/// to host-only `GUIDE` (F10 menu toggle; masked out before title readings).
+const BUTTONS: [(usize, u8, u32); 15] = [
     (0, 0x01, X), // Y, west
     (0, 0x02, Y), // X, north
     (0, 0x04, A), // B, south
@@ -122,6 +123,7 @@ const BUTTONS: [(usize, u8, u32); 14] = [
     (1, 0x02, MENU), // plus
     (1, 0x04, RIGHT_STICK),
     (1, 0x08, LEFT_STICK),
+    (1, 0x10, GUIDE), // Home (host-only F10 toggle)
     (2, 0x01, DOWN),
     (2, 0x02, UP),
     (2, 0x04, RIGHT),
@@ -525,8 +527,9 @@ mod tests {
         assert_eq!(shared(0x02), MENU);
         assert_eq!(shared(0x04), RIGHT_STICK);
         assert_eq!(shared(0x08), LEFT_STICK);
-        // Home and Capture have no console equivalent.
-        assert_eq!(shared(0x10 | 0x20), 0);
+        // Home maps to host-only GUIDE (F10 toggle); Capture stays unmapped.
+        assert_eq!(shared(0x10), GUIDE);
+        assert_eq!(shared(0x20), 0);
         let left = |b| parse(&report([0, 0, b], REST)).unwrap().buttons;
         assert_eq!(left(0x01), DOWN);
         assert_eq!(left(0x02), UP);
