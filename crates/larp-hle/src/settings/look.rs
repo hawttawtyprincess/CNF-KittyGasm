@@ -413,6 +413,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
         match list.get(at) {
             Some(Item::Export) => {
                 if act & CONFIRM != 0 {
+                    menu::apply_staged(s);
                     s.menu.note = Some(super::share::export(s));
                 }
             }
@@ -425,8 +426,11 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 if act & CONFIRM != 0 {
                     if !armed {
                         s.menu.note = Some(t("look.restart.again").to_owned());
-                    } else if !super::extra::restart() {
-                        s.menu.note = Some(t("look.restart.failed").to_owned());
+                    } else {
+                        menu::apply_staged(s);
+                        if !super::extra::restart() {
+                            s.menu.note = Some(t("look.restart.failed").to_owned());
+                        }
                     }
                 }
             }
@@ -435,6 +439,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     if !quit_armed {
                         s.menu.note = Some(t("look.quit.again").to_owned());
                     } else {
+                        menu::apply_staged(s);
                         menu::quit(s);
                     }
                 }
@@ -533,7 +538,7 @@ enum Control {
 #[derive(Clone)]
 enum Line {
     Heading(String),
-    Row { label: String, value: String, values: Vec<String>, control: Control, dim: bool, pending: bool },
+    Row { label: String, value: String, values: Vec<String>, control: Control, dim: bool, pending: bool, staged: bool },
 }
 
 /// Status badge shown beside the focused option in the info card.
@@ -541,6 +546,7 @@ enum Line {
 enum Badge {
     None,
     Live,
+    OnClose,
     Restart,
     Locked,
 }
@@ -642,6 +648,7 @@ fn view(s: &State) -> View {
                     control: Control::Choice,
                     dim: false,
                     pending: false,
+                    staged: false,
                 },
                 Item::Import => Line::Row {
                     label: t("look.share.import.label").to_owned(),
@@ -650,6 +657,7 @@ fn view(s: &State) -> View {
                     control: Control::Choice,
                     dim: false,
                     pending: false,
+                    staged: false,
                 },
                 Item::Restart => Line::Row {
                     label: t("look.restart.label").to_owned(),
@@ -658,6 +666,7 @@ fn view(s: &State) -> View {
                     control: Control::Choice,
                     dim: false,
                     pending: false,
+                    staged: false,
                 },
                 Item::Quit => Line::Row {
                     label: t("look.quit.label").to_owned(),
@@ -666,6 +675,7 @@ fn view(s: &State) -> View {
                     control: Control::Choice,
                     dim: false,
                     pending: false,
+                    staged: false,
                 },
                 Item::KeyboardDriving => {
                     let on = mouse::keyboard_driving_wanted();
@@ -678,6 +688,7 @@ fn view(s: &State) -> View {
                         control: Control::Switch(on),
                         dim: false,
                         pending,
+                        staged: false,
                     }
                 }
                 Item::Text => Line::Row {
@@ -687,6 +698,7 @@ fn view(s: &State) -> View {
                     control: Control::Choice,
                     dim: false,
                     pending: false,
+                    staged: false,
                 },
                 Item::Heap => {
                     let read = super::extra::heap();
@@ -700,6 +712,7 @@ fn view(s: &State) -> View {
                         control: Control::Choice,
                         dim: read.is_none(),
                         pending,
+                        staged: false,
                     }
                 }
                 Item::Start(i) => {
@@ -720,6 +733,7 @@ fn view(s: &State) -> View {
                         values,
                         dim: fixed,
                         pending: false,
+                        staged: false,
                     }
                 }
                 Item::See => Line::Row {
@@ -729,6 +743,7 @@ fn view(s: &State) -> View {
                     control: Control::Choice,
                     dim: false,
                     pending: false,
+                    staged: false,
                 },
                 Item::Console => {
                     let chosen = menu::series_s(s);
@@ -742,6 +757,7 @@ fn view(s: &State) -> View {
                         control: Control::Choice,
                         dim: menu::console_fixed(),
                         pending,
+                        staged: false,
                     }
                 }
                 Item::Opt(o) => {
@@ -755,6 +771,7 @@ fn view(s: &State) -> View {
                             control: Control::Choice,
                             dim: true,
                             pending: false,
+                            staged: false,
                         },
                         None => {
                             let values: Vec<String> = std::iter::once(opt.display_text(None))
@@ -769,7 +786,7 @@ fn view(s: &State) -> View {
                             pending_any |= pending;
                             let values: Vec<String> = values.into_iter().enumerate().map(|(j, v)| with_size(s, opt, j.checked_sub(1), v)).collect();
                             let value = with_size(s, opt, opt.wanted, opt.display_text(opt.wanted));
-                            Line::Row { label, value, values, control, dim: unused(s, opt), pending }
+                            Line::Row { label, value, values, control, dim: unused(s, opt), pending, staged: opt.staged }
                         }
                     }
                 }
@@ -942,7 +959,11 @@ fn view(s: &State) -> View {
                     if !running.is_empty() {
                         notes.push(format!("\t{running}"));
                     }
-                    if soon { Badge::Live } else { Badge::Restart }
+                    if soon {
+                        if menu::defer_until_close(opt.def) { Badge::OnClose } else { Badge::Live }
+                    } else {
+                        Badge::Restart
+                    }
                 }
             };
             if s.manager.is_none() && opt.def.target.in_block() {
@@ -952,8 +973,14 @@ fn view(s: &State) -> View {
         }
         None => (String::new(), String::new(), Badge::None, Vec::new(), Vec::new()),
     };
+    let staged_count = s.opts.iter().filter(|o| o.staged).count();
     let foot_note = match &s.menu.note {
         Some(note) => Some(note.clone()),
+        None if staged_count > 0 => Some(if staged_count == 1 {
+            "1 change staged — close F10 to apply".to_owned()
+        } else {
+            format!("{staged_count} changes staged — close F10 to apply")
+        }),
         None if pending_any => Some(t("look.pending_restart").to_owned()),
         None => None,
     };
@@ -1724,7 +1751,7 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
                     c.rect(rule_x0, hmid, rule_x1, hmid + geo.s(1.2).max(1.0), BORDER, 0.75, false);
                 }
             }
-            Line::Row { label, value, values, control, dim, pending } => {
+            Line::Row { label, value, values, control, dim, pending, staged } => {
                 let picked = i == v.picked;
                 if picked {
                     picked_mid_ref = mid_ref;
@@ -1733,7 +1760,9 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
                 } else {
                     c.rect(geo.x(lx0 + 8.0), geo.y(y1) - geo.s(1.0), geo.x(lx1 - 6.0), geo.y(y1), BORDER, 0.45, false);
                 }
-                if *pending {
+                if *staged {
+                    c.disc(geo.x(lx0 + 13.0), mid, geo.s(3.5), CYAN);
+                } else if *pending {
                     c.disc(geo.x(lx0 + 13.0), mid, geo.s(3.5), AMBER);
                 }
                 let ink = if *dim { DIM } else if picked { WHITE } else { IVORY };
@@ -1770,6 +1799,7 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     c.outline(geo.x(ix0), geo.y(iy0), geo.x(ix1), geo.y(iy1), line_t, BORDER, 1.0);
     let badge_info = match v.badge {
         Badge::Live => Some(("LIVE", EMERALD)),
+        Badge::OnClose => Some(("APPLY ON CLOSE", SKY)),
         Badge::Restart => Some(("NEXT START", AMBER)),
         Badge::Locked => Some(("ENV LOCKED", MUTED)),
         Badge::None => None,
@@ -1998,6 +2028,22 @@ mod tests {
         assert!(controls.1.iter().any(|(_, items)| items.contains(&"+prompts")));
     }
 
+    #[test]
+    fn heavy_settings_defer_until_close_while_lightweight_previews_stay_live() {
+        use larp_game::settings::SETTINGS;
+        let by_key = |k: &str| SETTINGS.iter().find(|s| s.key == k).expect(k);
+        assert!(menu::defer_until_close(by_key("upscaler")));
+        assert!(menu::defer_until_close(by_key("upscaler_mode")));
+        assert!(menu::defer_until_close(by_key("directional_shadow_quality")));
+        assert!(menu::defer_until_close(by_key("water_simulation_quality")));
+        assert!(menu::defer_until_close(by_key("motion_blur")));
+        assert!(!menu::defer_until_close(by_key("exposure")));
+        assert!(!menu::defer_until_close(by_key("gamma")));
+        assert!(!menu::defer_until_close(by_key("upscaler_sharpening")));
+        assert!(!menu::defer_until_close(by_key("language")));
+        assert!(!menu::defer_until_close(by_key("resolution")));
+    }
+
     fn sample(ask_reset: bool) -> View {
         let row = |label: &str, control| Line::Row {
             label: label.into(),
@@ -2006,6 +2052,7 @@ mod tests {
             control,
             dim: false,
             pending: true,
+            staged: false,
         };
         View {
             chinese: false,

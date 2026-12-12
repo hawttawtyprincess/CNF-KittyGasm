@@ -654,6 +654,7 @@ pub(super) fn quit(s: &mut State) {
 }
 
 pub(super) fn close(s: &mut State) {
+    apply_staged(s);
     s.menu.open = false;
     s.menu.look.choosing = None;
     super::set_menu_open(false);
@@ -1135,23 +1136,118 @@ fn act_on_controls(s: &mut State, act: u32) {
     keep_cursor_in_view(s);
 }
 
+/// Whether changing `def` while the F10 menu is open should be staged and
+/// applied in a single batch when F10 closes (instead of freezing the game on
+/// every arrow press). Instant visual previews (exposure, gamma, sharpening,
+/// HUD, language, first-person, weather) still update live.
+pub(super) fn defer_until_close(def: &larp_game::settings::Setting) -> bool {
+    if matches!(def.when, When::Start(_)) {
+        return false;
+    }
+    match def.target {
+        Target::Exposure
+        | Target::Sharpening
+        | Target::HudPlacement
+        | Target::HudScale
+        | Target::Language
+        | Target::FirstPerson
+        | Target::WeatherFix => false,
+        Target::Field { .. } if def.key == "gamma" => false,
+        _ => true,
+    }
+}
+
+/// Flushes every deferred change staged while the F10 menu was open in a
+/// single `settings.ini` write and at most one title settings batch/frame reset.
+pub(super) fn apply_staged(s: &mut State) -> usize {
+    let staged_indices: Vec<usize> = s
+        .opts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, o)| o.staged.then_some(i))
+        .collect();
+    if staged_indices.is_empty() {
+        return 0;
+    }
+    let saved = match save(&s.path, &s.file.text()) {
+        Ok(()) => format!("written to {}", s.path.display()),
+        Err(e) => format!("not written to {} ({e})", s.path.display()),
+    };
+    let mut any_queued = false;
+    let mut upscaler_changed = false;
+    let mut applied = 0usize;
+    for i in staged_indices {
+        let (def, to, was, when) = {
+            let opt = &mut s.opts[i];
+            opt.staged = false;
+            if opt.wanted == opt.running {
+                continue;
+            }
+            (opt.def, opt.wanted, opt.text(opt.running), opt.when(s.live))
+        };
+        applied += 1;
+        match when {
+            When::Now | When::Reset if !def.target.in_block() => {
+                s.opts[i].running = to;
+                super::ours(def.target, to.map(|idx| def.choices[idx].value));
+                if def.target == Target::Upscaler {
+                    upscaler_changed = true;
+                }
+            }
+            When::Now | When::Reset => {
+                s.opts[i].queued = Some(to);
+                any_queued = true;
+            }
+            When::Start(_) => {}
+        }
+        println!(
+            "settings       menu: {} {} -> {}, applied on close; {saved}",
+            def.key,
+            was,
+            s.opts[i].text(to)
+        );
+    }
+    if upscaler_changed
+        && s.live
+        && let Some(taa) = s.opts.iter_mut().find(|opt| opt.def.key == "taa")
+        && taa.wanted.is_none()
+        && taa.running.is_none()
+        && taa.env.is_none()
+    {
+        taa.queued = Some(None);
+        any_queued = true;
+    }
+    if any_queued {
+        QUEUED.store(true, std::sync::atomic::Ordering::Release);
+    }
+    applied
+}
+
 /// The file's value of option `o` becomes `to`: written to the file at
-/// once, and given to the title at once or at the next start.
+/// once, and given to the title at once or at the next start (or staged until
+/// F10 closes for heavy/frame-resetting options while the menu is open).
 pub(super) fn change(s: &mut State, o: usize, to: Pick) {
     let opt = &mut s.opts[o];
     if opt.wanted == to {
         return;
     }
     let (was, def) = (opt.text(opt.wanted), opt.def);
+    let when_now = opt.when(s.live);
     opt.wanted = to;
     let text = to.map_or("default", |i| def.choices[i].text);
     s.file.set(def.key, text, def.page);
+    if s.menu.open && defer_until_close(def) && matches!(when_now, When::Now | When::Reset) {
+        let opt = &mut s.opts[o];
+        opt.staged = opt.wanted != opt.running;
+        return;
+    }
+    s.opts[o].staged = false;
     let saved = match save(&s.path, &s.file.text()) {
         Ok(()) => format!("written to {}", s.path.display()),
         Err(e) => format!("not written to {} ({e})", s.path.display()),
     };
     let opt = &mut s.opts[o];
-    let when = match opt.when(s.live) {
+    let when = match when_now {
         w @ (When::Now | When::Reset) if !def.target.in_block() => {
             opt.running = to;
             super::ours(def.target, to.map(|i| def.choices[i].value));
