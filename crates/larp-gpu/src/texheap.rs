@@ -72,17 +72,13 @@ unsafe extern "C" {
     fn larp_d3d12ma_spares(heaps: *mut c_void, count: u64);
 }
 
-/// The size of a heap of the pools' on a card of 10 GiB or more: textures of
-/// up to this are cut from such heaps (the allocator's own default size for
-/// its heaps).
+/// Default heap size of the pools on a card of 10 GiB or more when figures are unknown.
 pub(crate) const BLOCK: u64 = 64 << 20;
-/// The size of a heap on a smaller card. A heap goes back only when it is
-/// empty, and the title's streamed textures come and go in pieces of a few
-/// megabytes: on a 6 GB card in a drive, 20 heaps of 64 MB held 506 MB of
-/// textures and 773 MB of free space, with the card past its budget by
-/// 820 MB. Half the size leaves half as much stranded in a heap with one
-/// texture left, and lets a heap empty twice as soon.
+/// Compact 32 MiB D3D12MA texture pool block for tight/small VRAM cards (`< 10 GiB` or low headroom).
 pub(crate) const SMALL_CARD_BLOCK: u64 = 32 << 20;
+/// Larger 128 MiB streaming block for roomy cards (`budget >= 6 GiB` and `target - used >= 4 GiB`),
+/// amortizing driver heap creation across streaming transitions (ported from VODKA v0.6.0 `88d765f7`).
+pub(crate) const STREAMING_BLOCK: u64 = 128 << 20;
 /// Cards under this have heaps of [`SMALL_CARD_BLOCK`].
 const SMALL_CARD: u64 = 10 << 30;
 
@@ -90,6 +86,29 @@ const SMALL_CARD: u64 = 10 << 30;
 /// unknown, the default).
 pub(crate) fn block_for(dedicated: u64) -> u64 {
     if dedicated != 0 && dedicated < SMALL_CARD { SMALL_CARD_BLOCK } else { BLOCK }
+}
+
+/// Adaptive texture pool block size (`LARP_TEX_BLOCK_MB` 8..=256 MiB overrides;
+/// otherwise 128 MiB on roomy cards, 32 MiB on tight/small cards, 64 MiB fallback).
+pub(crate) fn select_block_size(
+    override_mb: Option<&str>,
+    figures: Option<crate::cardmem::Figures>,
+    dedicated: u64,
+) -> u64 {
+    if let Some(raw) = override_mb
+        && let Ok(mb) = raw.trim().parse::<u64>()
+        && (8..=256).contains(&mb)
+    {
+        return mb << 20;
+    }
+    if dedicated != 0 && dedicated < SMALL_CARD {
+        return SMALL_CARD_BLOCK;
+    }
+    match figures {
+        Some(f) if f.budget >= 6 << 30 && f.target().saturating_sub(f.used) >= 4 << 30 => STREAMING_BLOCK,
+        Some(_) => SMALL_CARD_BLOCK,
+        None => block_for(dedicated),
+    }
 }
 
 /// The heap size chosen at the allocator's making ([`block_for`]).
@@ -116,6 +135,13 @@ static ALLOCATOR: OnceLock<Option<Allocator>> = OnceLock::new();
 static SPARES: AtomicU64 = AtomicU64::new(crate::cardmem::SPARES_TIGHT as u64);
 
 fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
+    if let Some(a) = ALLOCATOR.get() {
+        return a.as_ref();
+    }
+    // Query budget before entering `OnceLock::get_or_init` to avoid any re-entrancy
+    // through `cardmem::look() -> texheap::bytes()`.
+    let override_mb = std::env::var("LARP_TEX_BLOCK_MB").ok();
+    let figures = crate::cardmem::figures();
     ALLOCATOR
         .get_or_init(|| {
             // SAFETY: plain queries and object creation; the allocator
@@ -125,7 +151,7 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                     let adapter: IDXGIAdapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
                         .EnumAdapterByLuid(host.device.GetAdapterLuid())?;
                     let dedicated = adapter.GetDesc().map_or(0, |d| d.DedicatedVideoMemory as u64);
-                    let block = block_for(dedicated);
+                    let block = select_block_size(override_mb.as_deref(), figures, dedicated);
                     CHOSEN.store(block, std::sync::atomic::Ordering::Relaxed);
                     let mut allocator = std::ptr::null_mut();
                     larp_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), block, &mut allocator).ok()?;
@@ -260,5 +286,19 @@ mod tests {
         assert_eq!(block_for(12 << 30), BLOCK);
         assert_eq!(block_for(0), BLOCK);
         assert_eq!(SMALL_CARD_BLOCK & 0xFFFF, 0);
+    }
+
+    #[test]
+    fn streaming_blocks_require_budget_and_headroom() {
+        let card = |budget, used| Some(crate::cardmem::Figures { budget, used, system: 16 << 30 });
+        let roomy = card(14 << 30, 4 << 30);
+        let tight = card(14 << 30, 11 << 30);
+        assert_eq!(select_block_size(None, None, 16 << 30), BLOCK);
+        assert_eq!(select_block_size(None, roomy, 16 << 30), STREAMING_BLOCK);
+        assert_eq!(select_block_size(None, tight, 16 << 30), SMALL_CARD_BLOCK);
+        assert_eq!(select_block_size(None, roomy, 8 << 30), SMALL_CARD_BLOCK);
+        assert_eq!(select_block_size(Some(" 64 "), roomy, 16 << 30), 64 << 20);
+        assert_eq!(select_block_size(Some("7"), roomy, 16 << 30), STREAMING_BLOCK);
+        assert_eq!(select_block_size(Some("257"), tight, 16 << 30), SMALL_CARD_BLOCK);
     }
 }
