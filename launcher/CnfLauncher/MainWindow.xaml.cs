@@ -943,7 +943,12 @@ public partial class MainWindow : Window
             if (ReadPsEnv(text, "LARP_KEEP_DRAWN_PIPELINES") is "500" or "800") text = SetPsEnv(text, "LARP_KEEP_DRAWN_PIPELINES", "1500");
             // Ensure v2.0.2/v2.1.0 launch.ps1 fixes reach users updating from earlier releases (where launch.ps1 is preserved).
             if (ReadPsEnv(text, "LARP_APU_AHEAD") == null) text = SetPsEnv(text, "LARP_APU_AHEAD", "1");
-            if (ReadPsEnv(text, "LARP_F16_SHORT") == null) text = SetPsEnv(text, "LARP_F16_SHORT", "1");
+            // Remove legacy LARP_F16_SHORT='1' (dx.op.legacyF32ToF16 can cause occasional visual/video glitches on RDNA 4).
+            text = Regex.Replace(
+                text,
+                @"^\s*(?:#[^\r\n]*half-precision[^\r\n]*\r?\n)?\s*\$env:LARP_F16_SHORT\s*=\s*['""]1['""][^\r\n]*\r?\n?",
+                "",
+                RegexOptions.Multiline | RegexOptions.IgnoreCase);
             if (ReadPsEnv(text, "NR_VRAM_RESERVE_MB") == null) text = SetPsEnv(text, "NR_VRAM_RESERVE_MB", "256");
             if (ReadPsEnv(text, "NR_VRAM_LOW_MB") == null) text = SetPsEnv(text, "NR_VRAM_LOW_MB", "128");
             // Migrate legacy LARP_OWNED -> LARP_LICENSES (xstore.rs reads LARP_LICENSES for options.ini add-ons).

@@ -2607,7 +2607,7 @@ pub fn host_float_bits() -> u32 {
     } else {
         amd_bits & 0b1111
     };
-    let use_f16 = f16_short.unwrap_or_else(host_is_amd);
+    let use_f16 = f16_short.unwrap_or(false);
     if use_f16 { base | 0b1000 } else { base }
 }
 

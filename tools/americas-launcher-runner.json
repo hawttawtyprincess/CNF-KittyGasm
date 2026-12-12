@@ -27,6 +27,6 @@
   ],
   "exe": "target\\release\\larp.exe",
   "launchArgs": "run \"{gameExe}\" --execute",
-  "notes": "AMD-optimized GTA VI runner with built-in AMD defaults (even pacing, DXGI VRAM reservation, AVX2 BCPack, 1500 kept pipelines, 8ms compile wait, APU ahead, F16 short).",
+  "notes": "AMD-optimized GTA VI runner with built-in AMD defaults (even pacing, DXGI VRAM reservation, AVX2 BCPack, 1500 kept pipelines, 8ms compile wait, APU ahead).",
   "recommended": {}
 }
