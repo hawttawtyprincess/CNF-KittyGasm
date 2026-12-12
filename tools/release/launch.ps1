@@ -89,6 +89,12 @@ Write-Host "game: $title, as an Xbox Series $(if ($SeriesS) { 'S' } else { 'X' }
 Write-Host "options.ini: $($opt['frame_rate']) frames a second, output size $($opt['resolution']), stream budget $($opt['stream_budget']), add-ons owned: $(if ($owned.Count) { $owned -join ', ' } else { 'none' })"
 if ($absent.Count) { Write-Host "not in bin\: $($absent -join ', ') (the game runs without; configure.cmd downloads them)" }
 Write-Host "log:  $log"
+# Register larp.exe as High Performance GPU in Windows DirectX settings so WDDM prioritizes its VRAM budget.
+try {
+    $gpuKey = 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'
+    if (-not (Test-Path $gpuKey)) { New-Item -Path $gpuKey -Force | Out-Null }
+    Set-ItemProperty -Path $gpuKey -Name (Join-Path $bin 'larp.exe') -Value 'GpuPreference=2;' -ErrorAction SilentlyContinue
+} catch {}
 # Worker placement: leave LARP_WORKER_PLACEMENT unset so pipeline compile workers burst across all cores
 # (unless capped via LARP_PRELOAD_THREADS) while DirectStorage, shadow refresh, and reaper stay on E-cores
 # on hybrid Intel CPUs instead of competing with game threads on P-cores.
