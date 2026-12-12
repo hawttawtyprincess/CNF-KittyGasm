@@ -73,6 +73,52 @@ pub(crate) fn opt_skip_untouched_lists() -> bool {
     )
 }
 
+/// Texture events' upload arenas (`crate::texevents`): one thread makes the
+/// next arena while the others wait for it, arenas made and not needed are
+/// kept as spares, and the next is made in the background while the current
+/// one is in use (`LARP_UPLOAD_ARENA_SHARED`, default on).
+#[inline]
+pub(crate) fn upload_arena_shared() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_UPLOAD_ARENA_SHARED", "shared texture upload arenas")
+}
+
+/// Refill texture upload arena spares in the background once a quarter of the arena is used.
+#[inline]
+pub(crate) fn upload_arena_ahead() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_UPLOAD_ARENA_AHEAD", "background texture upload arena refill")
+}
+
+/// Heaps of placed buffers (`crate::heaps`): one thread at a time makes a
+/// heap of a kind and the others short of room wait for it; upload heaps are
+/// made ahead in the background when their room runs low (`LARP_HEAP_GROW_ONE`, default on).
+#[inline]
+pub(crate) fn heap_grow_one() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_HEAP_GROW_ONE",
+        "one heap creation per kind at a time, upload heaps ahead",
+    )
+}
+
+/// Retain bounded upload heap capacity across bursts, subject to memory pressure.
+#[inline]
+pub(crate) fn upload_heap_retain() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_UPLOAD_HEAP_RETAIN", "bounded upload heap reserve")
+}
+
+/// Read-only title textures committed not resident and made resident by the
+/// paging queue, the host queues waiting for it (`crate::async_residency`,
+/// `LARP_ASYNC_RESIDENT`, default on).
+#[inline]
+pub(crate) fn async_resident() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_ASYNC_RESIDENT", "asynchronous residency of new read-only textures")
+}
+
 #[cfg(test)]
 mod tests {
     use super::flag_on;

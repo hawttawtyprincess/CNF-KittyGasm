@@ -91,6 +91,8 @@ struct Heap {
     free: BTreeMap<u64, u64>,
     /// Their bytes.
     free_bytes: u64,
+    /// When an upload heap became completely free, cleared on reuse.
+    empty_since: Option<u64>,
 }
 
 impl Heap {
@@ -99,22 +101,42 @@ impl Heap {
     }
 }
 
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+enum Growth {
+    #[default]
+    Ready,
+    RetryAfter(u64),
+    Unsupported,
+}
+
+impl Growth {
+    fn allowed(self, now: u64) -> bool {
+        match self {
+            Self::Ready => true,
+            Self::RetryAfter(deadline) => now >= deadline,
+            Self::Unsupported => false,
+        }
+    }
+
+    fn failed(self, error: Option<HRESULT>, now: u64) -> Self {
+        if self != Self::Unsupported && error == Some(HRESULT(crate::object::E_OUTOFMEMORY)) {
+            Self::RetryAfter(now.saturating_add(1_000))
+        } else {
+            Self::Unsupported
+        }
+    }
+}
+
 #[derive(Default)]
 struct Pool {
     /// By number; `None`: released, the number free for the next heap made.
     heaps: Vec<Option<Heap>>,
-    /// Said once: no more heaps of this kind can be made.
-    refused: bool,
+    growth: Growth,
 }
 // SAFETY: D3D12 heaps are free-threaded.
 unsafe impl Send for Pool {}
 
-static POOLS: Mutex<[Pool; 4]> = Mutex::new([
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
-]);
+static POOLS: Mutex<[Pool; 4]> = Mutex::new([const { Pool { heaps: Vec::new(), growth: Growth::Ready } }; 4]);
 
 /// Buffers placed, buffers given back, pieces lost (a buffer that took no
 /// private data), heaps released.
@@ -122,6 +144,110 @@ static COUNT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 fn pools() -> std::sync::MutexGuard<'static, [Pool; 4]> {
     POOLS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// Adapted from iPixzl/larp's upload burst handling.
+static GROWTH: [Mutex<()>; 4] = [const { Mutex::new(()) }; 4];
+const UPLOAD_LIMIT: usize = 8;
+const UPLOAD_IDLE_MS: u64 = 10_000;
+static PRESSURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn needs_room(pool: &Pool) -> bool {
+    pool.growth == Growth::Ready
+        && !PRESSURE.load(Ordering::Relaxed)
+        && pool.heaps.iter().flatten().flat_map(|h| h.free.values()).map(|n| n / MOST).sum::<u64>() < 2
+}
+
+fn request_growth(device: &ID3D12Device) {
+    use std::sync::{OnceLock, mpsc};
+    static WORKER: OnceLock<Option<mpsc::SyncSender<()>>> = OnceLock::new();
+    let worker = WORKER.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let device = device.clone();
+        let work = move || {
+            while rx.recv().is_ok() {
+                let _growth = GROWTH[Kind::Upload as usize].lock().unwrap_or_else(|e| e.into_inner());
+                let needed = needs_room(&pools()[Kind::Upload as usize]);
+                if needed {
+                    let _ = grow(&device, Kind::Upload, 0);
+                }
+            }
+        };
+        std::thread::Builder::new().name("larp-upload-heaps".into()).spawn(work).ok().map(|_| tx)
+    });
+    if let Some(tx) = worker {
+        let _ = tx.try_send(());
+    }
+}
+
+fn trim_upload(empty: usize, since: Option<u64>, now: u64, pressure: bool) -> bool {
+    pressure || (empty > 2 && since.is_some_and(|t| now.saturating_sub(t) >= UPLOAD_IDLE_MS))
+}
+
+fn release_heap(kind: usize, h: Heap) {
+    let place = if kind == Kind::Card as usize { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc };
+    crate::hostmem::heap_of_pieces_gone(place, HEAP);
+    COUNT[3].fetch_add(1, Ordering::Relaxed);
+    drop(h);
+}
+
+/// Releasing a 128 MiB heap may block in the driver. Keep the sweep off the
+/// presentation thread, with a bounded backlog and a synchronous fallback.
+fn retire_uploads(heaps: Vec<Heap>) {
+    use std::sync::{OnceLock, mpsc};
+    static REAPER: OnceLock<Option<mpsc::SyncSender<Vec<Heap>>>> = OnceLock::new();
+    let release_all = |batch: Vec<Heap>| {
+        for heap in batch {
+            release_heap(Kind::Upload as usize, heap);
+        }
+    };
+    let worker = REAPER.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("larp-upload-release".into())
+            .spawn(move || rx.into_iter().for_each(release_all))
+            .ok()
+            .map(|_| tx)
+    });
+    match worker {
+        Some(tx) => match tx.try_send(heaps) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(batch) | mpsc::TrySendError::Disconnected(batch)) => release_all(batch),
+        },
+        None => release_all(heaps),
+    }
+}
+
+/// Trim one cold upload spare per tick, or all empty uploads under memory pressure.
+pub(crate) fn second() {
+    if !crate::perf_flags::upload_heap_retain() && !crate::perf_flags::heap_grow_one() {
+        return;
+    }
+    let pressure = crate::host::host()
+        .and_then(|h| h.video_memory())
+        .is_some_and(|[_, _, budget, used]| budget > 0 && used > budget / 4 * 3);
+    PRESSURE.store(pressure, Ordering::Relaxed);
+    if !crate::perf_flags::upload_heap_retain() {
+        return;
+    }
+    let now = crate::host::now_ms();
+    let mut retired = Vec::new();
+    {
+        let mut pools = pools();
+        let pool = &mut pools[Kind::Upload as usize];
+        let empty = pool.heaps.iter().flatten().filter(|h| h.empty()).count();
+        for slot in &mut pool.heaps {
+            if slot.as_ref().is_some_and(|h| h.empty() && trim_upload(empty, h.empty_since, now, pressure)) {
+                retired.extend(slot.take());
+                if !pressure {
+                    break;
+                }
+            }
+        }
+    }
+    if !retired.is_empty() {
+        retire_uploads(retired);
+    }
 }
 
 /// A piece of `len` bytes of a heap of `kind`: the heap, its number and the
@@ -139,7 +265,9 @@ fn pools() -> std::sync::MutexGuard<'static, [Pool; 4]> {
 /// that empties goes by the rule for empty heaps, as any other.
 #[track_caller]
 fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
-    {
+    let one = crate::perf_flags::heap_grow_one();
+    let mut growth = None;
+    loop {
         let mut pools = pools();
         let pool = &mut pools[kind as usize];
         let fullest = pool
@@ -160,12 +288,36 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
                 h.free.insert(at + len, n - len);
             }
             h.free_bytes -= len;
-            return Some((h.heap.clone(), i, at));
+            h.empty_since = None;
+            let result = (h.heap.clone(), i, at);
+            let ahead = one && kind == Kind::Upload && len >= MOST / 2 && needs_room(pool);
+            drop(pools);
+            if ahead {
+                request_growth(device);
+            }
+            return Some(result);
         }
-        if pool.refused {
+        if pool.growth != Growth::Ready && !pool.growth.allowed(crate::host::now_ms()) {
             return None;
         }
+        if !one || growth.is_some() {
+            break;
+        }
+        drop(pools);
+        growth = Some(GROWTH[kind as usize].lock().unwrap_or_else(|e| e.into_inner()));
     }
+    let made = grow(device, kind, len)?;
+    drop(growth);
+    if one && kind == Kind::Upload && len >= MOST / 2 && HEAP - len < 2 * MOST {
+        request_growth(device);
+    }
+    Some(made)
+}
+
+// A zero reservation installs a whole spare. Failure to make a speculative
+// heap must never blacklist normal allocations.
+#[track_caller]
+fn grow(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
     let desc = D3D12_HEAP_DESC {
         SizeInBytes: HEAP,
         Properties: match kind {
@@ -191,12 +343,19 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
         heap = None;
         made = unsafe { device.CreateHeap(&fallback, &mut heap) };
     }
+    let error = made.as_ref().err().map(|e| e.code());
     let Some(heap) = made.ok().and(heap) else {
+        if len == 0 {
+            return None;
+        }
         let mut pools = pools();
         let pool = &mut pools[kind as usize];
-        if !pool.refused {
-            pool.refused = true;
-            tracing::warn!(kind = kind as usize, "no heap for placed buffers: buffers of this kind are committed from now on");
+        let previous = pool.growth;
+        pool.growth = previous.failed(error, crate::host::now_ms());
+        let state = pool.growth;
+        drop(pools);
+        if previous == Growth::Ready || (previous != state && state == Growth::Unsupported) {
+            tracing::warn!(kind = kind as usize, ?error, ?state, "heap growth failed, falling back to committed buffers");
         }
         return None;
     };
@@ -212,9 +371,17 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     if HEAP > len {
         free.insert(len, HEAP - len);
     }
-    let made = Heap { heap: heap.clone(), free, free_bytes: HEAP - len };
+    let made = Heap {
+        heap: heap.clone(),
+        free,
+        free_bytes: HEAP - len,
+        empty_since: (len == 0).then(crate::host::now_ms),
+    };
     let mut pools = pools();
     let pool = &mut pools[kind as usize];
+    if len != 0 && matches!(pool.growth, Growth::RetryAfter(_)) {
+        pool.growth = Growth::Ready;
+    }
     let number = match pool.heaps.iter().position(Option::is_none) {
         Some(i) => {
             pool.heaps[i] = Some(made);
@@ -238,6 +405,7 @@ fn give(kind: usize, heap: usize, at: u64, len: u64) {
 /// leaves empty is released unless it is its kind's spare (module comment,
 /// "Heaps go back").
 fn put_back(kind: usize, heap: usize, mut at: u64, mut len: u64) {
+    let retain = kind == Kind::Upload as usize && crate::perf_flags::upload_heap_retain();
     let released = {
         let mut pools = pools();
         let pool = &mut pools[kind];
@@ -255,6 +423,15 @@ fn put_back(kind: usize, heap: usize, mut at: u64, mut len: u64) {
             len += n;
         }
         h.free.insert(at, len);
+        if !h.empty() {
+            return;
+        }
+        if retain {
+            h.empty_since = Some(crate::host::now_ms());
+            if pool.heaps.iter().flatten().filter(|h| h.empty()).count() <= UPLOAD_LIMIT {
+                return;
+            }
+        }
         let other_empty = || pool.heaps.iter().enumerate().any(|(i, h)| i != heap && h.as_ref().is_some_and(Heap::empty));
         let keep_one_spare = kind == Kind::Upload as usize && !other_empty();
         if pool.heaps[heap].as_ref().is_some_and(Heap::empty) && !keep_one_spare {
@@ -265,10 +442,7 @@ fn put_back(kind: usize, heap: usize, mut at: u64, mut len: u64) {
     };
     // Dropped outside the lock: the host's release of the heap.
     if let Some(h) = released {
-        let place = if kind == Kind::Card as usize { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc };
-        crate::hostmem::heap_of_pieces_gone(place, HEAP);
-        COUNT[3].fetch_add(1, Ordering::Relaxed);
-        drop(h);
+        release_heap(kind, h);
     }
 }
 
@@ -470,4 +644,28 @@ pub(crate) fn counts() -> [u64; 5] {
         heaps,
         COUNT[3].load(Ordering::Relaxed),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transient_memory_pressure_does_not_disable_a_pool_for_the_session() {
+        let oom = Some(HRESULT(crate::object::E_OUTOFMEMORY));
+        let cooling = Growth::Ready.failed(oom, 100);
+        assert!(!cooling.allowed(1099));
+        assert!(cooling.allowed(1100));
+        let unsupported = cooling.failed(None, 1100);
+        assert!(!unsupported.allowed(u64::MAX));
+        assert_eq!(unsupported.failed(oom, 1200), Growth::Unsupported);
+    }
+
+    #[test]
+    fn upload_bursts_hold_spares_only_while_useful() {
+        assert!(!trim_upload(3, Some(20), UPLOAD_IDLE_MS + 19, false));
+        assert!(trim_upload(3, Some(20), UPLOAD_IDLE_MS + 20, false));
+        assert!(!trim_upload(2, Some(20), UPLOAD_IDLE_MS + 20, false));
+        assert!(trim_upload(1, Some(20), 20, true));
+    }
 }

@@ -3762,6 +3762,9 @@ fn make_with(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE, track_shows: bool) ->
                 {
                     return None;
                 }
+                // A list already sent may read the slot: the texture must be
+                // resident before its view is there (`crate::async_residency`).
+                crate::async_residency::settle(texture);
                 // SAFETY: a live texture and a slot of our heap.
                 unsafe {
                     device.CreateShaderResourceView(
@@ -3831,6 +3834,7 @@ fn make_with(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE, track_shows: bool) ->
             {
                 return None;
             }
+            crate::async_residency::settle(texture);
             // SAFETY: a live texture and a slot of our heap.
             unsafe {
                 device.CreateUnorderedAccessView(
@@ -3949,6 +3953,7 @@ fn make_event_found(
     }
     #[cfg(feature = "diagnostics")]
     crate::nullviews::made(if hosted.ready() { 0 } else { crate::nullviews::NOT_FILLED });
+    crate::async_residency::settle(texture);
     // SAFETY: a live texture and a slot of our heap.
     unsafe { host.device.CreateShaderResourceView(texture, Some(&desc), at) };
     crate::shows::wrote(at, Some(texture), "as a view of a placed texture");

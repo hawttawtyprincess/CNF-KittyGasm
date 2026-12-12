@@ -112,6 +112,7 @@ mod queues;
 pub use queues::async_compute;
 pub mod reflex;
 pub mod regions;
+mod async_residency;
 mod residency;
 pub mod resource;
 pub mod root;

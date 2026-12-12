@@ -51,6 +51,14 @@ const RECORD: usize = 32;
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging and this switch itself.
 const RUNTIME_ONLY: &[&str] = &[
+    "LARP_UPLOAD_ARENA_SHARED",
+    "LARP_UPLOAD_ARENA_AHEAD",
+    "LARP_HEAP_GROW_ONE",
+    "LARP_UPLOAD_HEAP_RETAIN",
+    "LARP_ASYNC_RESIDENT",
+    "LARP_MIPS_READ_POOL",
+    "LARP_TEXTURE_ALLOC_INFO_CACHE",
+    "LARP_TEXHEAP_FAST_SEARCH",
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",

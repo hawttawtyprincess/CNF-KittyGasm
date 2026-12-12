@@ -1970,7 +1970,7 @@ fn hosted_ref<'a>(this: This, make: bool) -> Option<&'a Made> {
         _ => 0,
     };
     let Some((texture, casts, made_layout, castable_srgb)) =
-        host_texture(&r.desc, layout, clear, Some(&r.host.casts), at)
+        host_texture(&r.desc, layout, clear, Some(&r.host.casts), at, None)
     else {
         r.host.refused.store(true, Relaxed);
         return None;
@@ -2641,6 +2641,7 @@ fn host_texture(
     clear: *const c_void,
     title: Option<&[u32]>,
     at: usize,
+    placed_bytes: Option<&mut u64>,
 ) -> Option<(
     windows::Win32::Graphics::Direct3D12::ID3D12Resource,
     Box<[u32]>,
@@ -2747,9 +2748,12 @@ fn host_texture(
     let Some(title) = title else {
         let _zone = larp_tracy::zone!("host texture: placed in a heap");
         let legacy = D3D12_RESOURCE_STATES(crate::host::legal_for(d.flags, crate::host::texture_state(state)) as i32);
-        let texture = crate::texheap::texture(host, (&raw const d).cast(), legacy)?;
+        let (texture, bytes) = crate::texheap::texture(host, (&raw const d).cast(), legacy)?;
         name(&texture, false, &d);
         crate::host::note_texture(what, &texture);
+        if let Some(out) = placed_bytes {
+            *out = bytes;
+        }
         return Some((texture, Box::default(), state, false));
     };
     let device = host.device10()?;
@@ -2783,6 +2787,15 @@ fn host_texture(
     };
     let pooled = std::cell::Cell::new(false);
     let in_pool = if at != 0 { crate::poolheap::texture(at, &plain) } else { None };
+    // A read-only texture (no target, depth or unordered flag) is created
+    // not resident and handed to the paging queue, the host queues waiting
+    // for it (`crate::async_residency`, `LARP_ASYNC_RESIDENT`): its creation
+    // then does not wait for paging on the title's thread.
+    let heap_flags = std::cell::Cell::new(if d.flags & (TARGET | DEPTH | UNORDERED) == 0 {
+        crate::async_residency::texture_heap_flag(&host.device)
+    } else {
+        D3D12_HEAP_FLAG_NONE
+    });
     // Made in `state`, the castable copy too: the title's barriers of it
     // start from the layout it created the texture in (`crate::barriers`,
     // whose entries are translated by themselves), so a copy made in
@@ -2839,7 +2852,7 @@ fn host_texture(
         let made = unsafe {
             device.CreateCommittedResource3(
                 &heap,
-                D3D12_HEAP_FLAG_NONE,
+                heap_flags.get(),
                 desc1,
                 D3D12_BARRIER_LAYOUT(commit_layout as i32),
                 clear_value.map(|v| std::ptr::from_ref(v).cast()),
@@ -2856,6 +2869,16 @@ fn host_texture(
         if castable.is_some() { castable_clear.as_ref() } else { clear_value.as_ref() },
         &d,
     );
+    // A host that refuses a texture not resident makes it resident, as before.
+    if heap_flags.get() != D3D12_HEAP_FLAG_NONE && !matches!(made, Ok(Some(_))) {
+        heap_flags.set(D3D12_HEAP_FLAG_NONE);
+        made = make(
+            &casts,
+            &desc1,
+            if castable.is_some() { castable_clear.as_ref() } else { clear_value.as_ref() },
+            &d,
+        );
+    }
     // Whether it is made castable: asked for and not refused.
     let mut castable_made = castable.is_some();
     if castable.is_some() && !matches!(made, Ok(Some(_))) {
@@ -2894,6 +2917,22 @@ fn host_texture(
         });
         casts.clear();
         made = make(&casts, &desc1, clear_value.as_ref(), &d);
+    }
+    // Not resident: hand to the paging queue before anything else sees it;
+    // if refused, recreate synchronously resident as before.
+    if heap_flags.get() != D3D12_HEAP_FLAG_NONE
+        && !pooled.get()
+        && let Ok(Some(t)) = &made
+        && !crate::async_residency::enqueue(&host.device, t)
+    {
+        drop(made);
+        heap_flags.set(D3D12_HEAP_FLAG_NONE);
+        made = make(
+            &casts,
+            &desc1,
+            if castable_made { castable_clear.as_ref() } else { clear_value.as_ref() },
+            &d,
+        );
     }
     match made {
         Ok(Some(t)) => {
@@ -3634,11 +3673,12 @@ pub(crate) fn placed_host_desc(desc: &[u32; 14]) -> Option<windows::Win32::Graph
 
 /// A host texture for a texture the title placed in memory, with the
 /// resource description `desc` (words), made in the copy destination state.
-pub(crate) fn placed_host_texture(desc: &[u32; 14]) -> Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource> {
+pub(crate) fn placed_host_texture(desc: &[u32; 14]) -> Option<(windows::Win32::Graphics::Direct3D12::ID3D12Resource, u64)> {
     const COPY_DEST: u32 = 0x400;
     // SAFETY: 56 bytes in the description's layout.
     let d = unsafe { desc.as_ptr().cast::<ResourceDesc>().read_unaligned() };
-    host_texture(&d, COPY_DEST, std::ptr::null(), None, 0).map(|(t, _, _, _)| t)
+    let mut bytes = 0;
+    host_texture(&d, COPY_DEST, std::ptr::null(), None, 0, Some(&mut bytes)).map(|(t, _, _, _)| (t, bytes))
 }
 
 /// Textures the title placed in its own memory and views without a

@@ -8068,7 +8068,7 @@ impl Host {
         }
         crate::submitzones::host(|| {
             // SAFETY: closed lists and our graphics queue (serialized via graphics_queue_lock #5673).
-            self.with_queue(crate::queues::GRAPHICS, |q| unsafe { q.ExecuteCommandLists(&prelude.lists) });
+            self.with_queue(crate::queues::GRAPHICS, |q| unsafe { crate::async_residency::execute(q, &prelude.lists) });
         });
         prelude.lists.clear();
         self.card_sent(crate::queues::GRAPHICS);
@@ -8407,7 +8407,7 @@ impl Host {
                         batch.push(list.cast()?);
                     } else {
                         let cmd: ID3D12CommandList = list.cast()?;
-                        self.with_queue(crate::queues::GRAPHICS, |q| q.ExecuteCommandLists(&[Some(cmd)]));
+                        self.with_queue(crate::queues::GRAPHICS, |q| crate::async_residency::execute(q, &[Some(cmd)]));
                     }
                     Ok(())
                 })?;
@@ -8497,7 +8497,7 @@ impl Host {
                         batch.push(list.cast()?);
                     } else {
                         let cmd: ID3D12CommandList = list.cast()?;
-                        self.with_queue(crate::queues::GRAPHICS, |q| q.ExecuteCommandLists(&[Some(cmd)]));
+                        self.with_queue(crate::queues::GRAPHICS, |q| crate::async_residency::execute(q, &[Some(cmd)]));
                     }
                     Ok(())
                 })?;
@@ -8641,7 +8641,7 @@ impl Host {
                             emit_run(&list, r_idx, &mut local);
                         }
                         list.Close()?;
-                        self.copy_queue.ExecuteCommandLists(&[Some(list.cast()?)]);
+                        crate::async_residency::execute(&self.copy_queue, &[Some(list.cast()?)]);
                         Ok(())
                     })
                 };
@@ -8672,7 +8672,7 @@ impl Host {
                 crate::submitzones::host(|| -> windows::core::Result<()> {
                     emit_run(&list, r_idx, &mut local);
                     list.Close()?;
-                    self.copy_queue.ExecuteCommandLists(&[Some(list.cast()?)]);
+                    crate::async_residency::execute(&self.copy_queue, &[Some(list.cast()?)]);
                     Ok(())
                 })
             };
@@ -8891,7 +8891,7 @@ impl Host {
                             batch.push(list.cast()?);
                         } else {
                             let cmd: ID3D12CommandList = list.cast()?;
-                            self.with_queue(crate::queues::GRAPHICS, |q| q.ExecuteCommandLists(&[Some(cmd)]));
+                            self.with_queue(crate::queues::GRAPHICS, |q| crate::async_residency::execute(q, &[Some(cmd)]));
                         }
                         Ok(())
                     })?;
@@ -9081,7 +9081,7 @@ impl Host {
                         batch.push(list.cast()?);
                     } else {
                         let cmd: ID3D12CommandList = list.cast()?;
-                        self.with_queue(crate::queues::GRAPHICS, |q| q.ExecuteCommandLists(&[Some(cmd)]));
+                        self.with_queue(crate::queues::GRAPHICS, |q| crate::async_residency::execute(q, &[Some(cmd)]));
                     }
                     Ok(())
                 })?;
@@ -9187,7 +9187,7 @@ impl Host {
                         batch.push(list.cast()?);
                     } else {
                         let cmd: ID3D12CommandList = list.cast()?;
-                        self.with_queue(crate::queues::GRAPHICS, |q| q.ExecuteCommandLists(&[Some(cmd)]));
+                        self.with_queue(crate::queues::GRAPHICS, |q| crate::async_residency::execute(q, &[Some(cmd)]));
                     }
                     Ok(())
                 })?;
@@ -9600,7 +9600,7 @@ impl Host {
                     crate::cardzones::layer_close(list);
                     crate::submitzones::host(|| -> windows::core::Result<()> {
                         list.Close()?;
-                        let cmd: ID3D12CommandList = list.cast()?; self.with_queue(crate::queues::GRAPHICS, |q| q.ExecuteCommandLists(&[Some(cmd)]));
+                        let cmd: ID3D12CommandList = list.cast()?; self.with_queue(crate::queues::GRAPHICS, |q| crate::async_residency::execute(q, &[Some(cmd)]));
                         Ok(())
                     })?;
                     Ok(())
@@ -9638,7 +9638,7 @@ impl Host {
                     crate::cardzones::layer_close(list);
                     crate::submitzones::host(|| -> windows::core::Result<()> {
                         list.Close()?;
-                        let cmd: ID3D12CommandList = list.cast()?; self.with_queue(crate::queues::GRAPHICS, |q| q.ExecuteCommandLists(&[Some(cmd)]));
+                        let cmd: ID3D12CommandList = list.cast()?; self.with_queue(crate::queues::GRAPHICS, |q| crate::async_residency::execute(q, &[Some(cmd)]));
                         Ok(())
                     })?;
                     Ok(())
@@ -9895,7 +9895,7 @@ impl Host {
                 }
                 list.Close()?;
                 self.with_queue(crate::queues::GRAPHICS, |graphics| -> windows::core::Result<()> {
-                    graphics.ExecuteCommandLists(&[Some(list.cast::<ID3D12CommandList>()?)]);
+                    crate::async_residency::execute(graphics, &[Some(list.cast::<ID3D12CommandList>()?)]);
                     graphics.Signal(fence, sent)
                 })?;
                 self.card_sent(crate::queues::GRAPHICS);
@@ -10045,7 +10045,7 @@ impl Host {
                     crate::queues::WHY_SEND,
                 );
                 self.with_queue(crate::queues::GRAPHICS, |graphics| -> windows::core::Result<()> {
-                    graphics.ExecuteCommandLists(&lists);
+                    crate::async_residency::execute(graphics, &lists);
                     graphics.Signal(&fence, sent)
                 })?;
                 {
@@ -10485,7 +10485,7 @@ impl Host {
                         list.CopyBufferRegion(fetched, at, &plan.ranges[i].shadow.buffer, lo as u64, (hi - lo) as u64);
                     }
                     list.Close()?;
-                    let cmd: ID3D12CommandList = list.cast()?; self.with_queue(crate::queues::GRAPHICS, |q| q.ExecuteCommandLists(&[Some(cmd)]));
+                    let cmd: ID3D12CommandList = list.cast()?; self.with_queue(crate::queues::GRAPHICS, |q| crate::async_residency::execute(q, &[Some(cmd)]));
                     self.card_sent(crate::queues::GRAPHICS);
                     let value = self.signal(submitted, crate::queues::GRAPHICS)?;
                     self.fences[crate::queues::GRAPHICS].SetEventOnCompletion(value, self.event)?;
@@ -10690,7 +10690,7 @@ impl Host {
         if !lists.is_empty() {
             crate::cardzones::sending(self, queue);
             // SAFETY: closed lists and our queue.
-            self.with_queue(queue, |q| unsafe { q.ExecuteCommandLists(lists) });
+            self.with_queue(queue, |q| unsafe { crate::async_residency::execute(q, lists) });
         }
         #[cfg(feature = "diagnostics")]
         {
@@ -10727,7 +10727,7 @@ impl Host {
         for &end in ends {
             crate::cardzones::sending(self, queue);
             // SAFETY: closed lists and our queue.
-            self.with_queue(queue, |q| unsafe { q.ExecuteCommandLists(&lists[start..end]) });
+            self.with_queue(queue, |q| unsafe { crate::async_residency::execute(q, &lists[start..end]) });
             marks.push(self.signal(submitted, queue)?);
             crate::queues::marked(queue);
             // The other API's work behind the group's last list: the queue
@@ -11119,7 +11119,7 @@ impl Host {
         let _active = ActiveGuard::enter(&RUN_OWN_ACTIVE);
         // SAFETY: a closed list, our queue and the caller's fence.
         self.with_queue(crate::queues::GRAPHICS, |queue| unsafe {
-            queue.ExecuteCommandLists(&[Some(list.cast()?)]);
+            crate::async_residency::execute(queue, &[Some(list.cast()?)]);
             queue.Signal(fence, value)
         })?;
         self.card_sent(crate::queues::GRAPHICS);
@@ -15496,6 +15496,7 @@ impl Meter {
         );
         crate::overlay::perf::second(busy, copy_mb);
         crate::hostmem::second();
+        crate::heaps::second();
         crate::heapfeed::line(frames);
         copy_line(frames);
         presents_ahead_line();
