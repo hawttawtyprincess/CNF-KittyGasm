@@ -2259,6 +2259,12 @@ pub(crate) fn host_if_initialized() -> Option<&'static Host> {
     initialized(&HOST)
 }
 
+/// PCI VendorId of the initialized host GPU (`0x1002` AMD, `0x10de` NVIDIA, `0x8086` Intel),
+/// or `None` before the host device is created (never triggers device creation).
+pub fn adapter_vendor_id() -> Option<u32> {
+    host_if_initialized().and_then(Host::vendor_id)
+}
+
 pub(crate) fn host_cell() -> &'static OnceLock<Option<Host>> {
     &HOST
 }
@@ -16935,6 +16941,15 @@ impl Host {
             .as_ref()
             .and_then(|a| unsafe { a.GetDesc1() }.ok())
             .is_some_and(|d| d.VendorId == 0x1002)
+    }
+
+    /// PCI VendorId of the initialized host GPU (`0x1002` AMD, `0x10de` NVIDIA, `0x8086` Intel),
+    /// or `None` if the host device has not been created yet (never triggers device creation).
+    pub(crate) fn vendor_id(&self) -> Option<u32> {
+        self.adapter
+            .as_ref()
+            .and_then(|a| unsafe { a.GetDesc1() }.ok())
+            .map(|d| d.VendorId)
     }
 
     /// The host GPU adapter's name as DXGI gives it ("AMD Radeon RX 9070 XT").
