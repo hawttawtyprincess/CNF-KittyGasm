@@ -71,6 +71,22 @@ impl Canvas {
         p[3] = (255.0 * a + f32::from(p[3]) * keep).round() as u8;
     }
 
+    /// Fills an axis-aligned rectangle `[x, x + w) × [y, y + h)` in `color` at `alpha`.
+    pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: [u8; 3], alpha: f32) {
+        if w <= 0 || h <= 0 || alpha <= 0.0 {
+            return;
+        }
+        let x0 = x.max(0);
+        let y0 = y.max(0);
+        let x1 = (x + w).min(self.w as i32);
+        let y1 = (y + h).min(self.h as i32);
+        for py in y0..y1 {
+            for px in x0..x1 {
+                self.put(px, py, color, alpha);
+            }
+        }
+    }
+
     /// `text` in Segoe UI of `size` pixels and `weight` (400 normal, 600 semibold, 700 bold),
     /// its cell's top at `y`; returns its width.
     #[allow(clippy::too_many_arguments)]

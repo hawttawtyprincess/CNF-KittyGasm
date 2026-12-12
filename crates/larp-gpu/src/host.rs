@@ -15394,6 +15394,9 @@ impl Meter {
                         match next {
                             Some((hwnd, fps, low1)) => {
                                 let temps = adl.as_mut().and_then(AdlTemps::read);
+                                if let Some((edge, hotspot)) = temps {
+                                    crate::overlay::perf::set_gpu_temps(edge, hotspot);
+                                }
                                 let title = format_window_caption(fps, low1, temps);
                                 let mut wide: Vec<u16> = title.encode_utf16().collect();
                                 wide.push(0);

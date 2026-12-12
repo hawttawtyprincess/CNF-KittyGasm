@@ -105,6 +105,7 @@ impl Recorder {
         self.counts = (presents, now, 0);
         let lows = super::perf::frame_lows(self.minute.iter().map(|f| f.1));
         let (times, _, amd, streamline) = super::perf::generation();
+        let (gpu_edge_c, gpu_hotspot_c) = super::perf::gpu_temps();
         let (_, height) = output();
         Snapshot {
             fps: title,
@@ -120,7 +121,8 @@ impl Recorder {
                 title
             },
             counted: lows.is_some(),
-
+            gpu_edge_c,
+            gpu_hotspot_c,
             height,
         }
     }
@@ -270,6 +272,8 @@ mod tests {
                 generation: (2, false),
                 screen_fps: 120.0,
                 counted: true,
+                gpu_edge_c: Some(54),
+                gpu_hotspot_c: Some(72),
                 height: h,
             };
             let mut canvas = small::paint(&s, h);

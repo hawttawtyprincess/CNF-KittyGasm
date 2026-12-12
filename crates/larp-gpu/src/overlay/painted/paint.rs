@@ -14,6 +14,9 @@ pub(super) struct Snapshot {
     pub(super) screen_fps: f64,
     /// Whether any frame counts yet (until then the figures show "--").
     pub(super) counted: bool,
+    /// Latest GPU edge and hotspot temperatures in °C (when telemetry is available).
+    pub(super) gpu_edge_c: Option<i32>,
+    pub(super) gpu_hotspot_c: Option<i32>,
     pub(super) height: u32,
 }
 
@@ -21,3 +24,6 @@ pub(super) struct Snapshot {
 pub(super) const O_WHITE: [u8; 3] = [255, 255, 255];
 pub(super) const O_LABEL: [u8; 3] = [213, 162, 212];
 pub(super) const O_CYAN: [u8; 3] = [253, 116, 175];
+pub(super) const O_COOL: [u8; 3] = [134, 239, 196];
+pub(super) const O_WARM: [u8; 3] = [253, 212, 92];
+pub(super) const O_HOT: [u8; 3] = [255, 108, 128];
