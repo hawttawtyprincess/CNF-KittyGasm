@@ -152,7 +152,7 @@ mod writers;
 
 pub use host::{
     WindowMessageHandler, alt_enter, dispatch_presenter_message, on_alt_enter, on_every_report,
-    on_failure, on_frame_thread, on_presenter_message, on_report, set_borderless,
+    adapter_vendor_id, on_failure, on_frame_thread, on_presenter_message, on_report, set_borderless,
 };
 /// `LARP_RT=off` (read once): every ray the title traces misses and no structure is
 /// built (`rt`'s docs); otherwise hardware ray tracing where the card has tier 1.1. For F1's

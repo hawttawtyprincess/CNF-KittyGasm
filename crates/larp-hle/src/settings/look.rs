@@ -67,67 +67,116 @@ struct Tab {
     sections: Vec<Section>,
 }
 
-/// The 3 core pages; `Graphics` (page index 2) is inserted automatically from
-/// `Page::Untested` settings grouped into gamer-friendly sections so there are
-/// only 4 clean pages total (`Performance`, `Display`, `Graphics`, `Controls`).
+/// The 4 authored pages; `Graphics` (page index 2) is inserted automatically
+/// from `Page::Untested` settings grouped into 5 tiered sections so the F10
+/// overlay has 5 clean, single-purpose pages (`Performance`, `Display`,
+/// `Graphics`, `Controls`, `System`).
 const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "Performance",
         &[
-            ("Quick Presets", &["+graphics_preset"]),
-            ("Upscaling & Sharpness", &["upscaler", "upscaler_mode", "scaling_mode", "upscaler_sharpening", "taa"]),
-            ("Frames & Latency", &["frame_rate", "frame_generation", "frame_generator", "+xess_fg", "+fg_backend", "+mfg_unlocker", "antilag2", "reflex", "sync_interval"]),
-            ("Overlay & Memory", &["+advisor", "texture_detail", "+stream_budget", "+card_budget", "+preload_threads", "*heap"]),
-            (
-                "Performance Panel",
-                &["+panel_shown", "+perf_overlay", "+panel_corner", "+panel_scale", "+panel_opacity", "+panel_color", "+panel_small_detail"],
-            ),
+            ("Quick Preset", &["+graphics_preset"]),
+            ("Upscaling", &["upscaler", "upscaler_mode", "scaling_mode", "upscaler_sharpening", "taa"]),
+            ("Frames & Latency", &["frame_rate", "frame_generation", "frame_generator", "+xess_fg", "antilag2", "reflex", "+mfg_unlocker", "+fg_backend", "sync_interval"]),
+            ("Memory & Streaming", &["texture_detail", "+stream_budget", "+card_budget", "+preload_threads", "*heap", "nvapi_cvv"]),
         ],
     ),
     (
         "Display",
         &[
             ("Window & Output", &["+display_mode", "resolution", "+stretch", "*console"]),
-            ("Picture & HUD", &["exposure", "gamma", "first_person", "weather_fix", "hud_scale", "hud_placement", "language"]),
-            ("Camera Effects", &["motion_blur", "motion_blur_limit", "motion_blur_scale", "depth_of_field", "vignette", "aim_vignette", "dark_edges"]),
+            ("Picture & World", &["exposure", "gamma", "first_person", "weather_fix"]),
+            ("Camera Effects", &["depth_of_field", "motion_blur", "motion_blur_limit", "motion_blur_scale", "vignette", "aim_vignette", "dark_edges"]),
+            ("HUD", &["hud_scale", "hud_placement"]),
         ],
     ),
     (
         "Controls",
         &[
             ("Input & Prompts", &["+controls", "+prompts"]),
-            ("DualSense", &["+ds_triggers", "+ds_trigger_strength", "+ds_lightbar", "+ds_haptics", "+haptics_gain"]),
             ("Mouse & Camera", &["+sensitivity", "+invert_y", "+wheel_invert", "+vehicle_auto_center", "*keyboard_driving"]),
-            ("Overlay & Session", &["*see", "*text", "*export", "*import", "*restart", "*quit"]),
+            ("DualSense", &["+ds_triggers", "+ds_trigger_strength", "+ds_lightbar", "+ds_haptics", "+haptics_gain"]),
+        ],
+    ),
+    (
+        "System",
+        &[
+            ("Performance Panel (F9)", &["+panel_shown", "+panel_corner", "+panel_scale", "+panel_opacity", "+panel_color", "+panel_small_detail", "+advisor"]),
+            ("Menu & Language", &["*see", "*text", "language"]),
+            ("Profiles & Session", &["*export", "*import", "*restart", "*quit"]),
         ],
     ),
 ];
 
-/// Sections inside the unified `Graphics` page for `Page::Untested` settings.
-const GRAPHICS_SECTIONS: [&str; 4] = [
+/// Sections inside the unified `Graphics` page for `Page::Untested` settings:
+/// everyday visual settings first, niche LOD & engine internals tucked cleanly at the bottom.
+const GRAPHICS_SECTIONS: [&str; 5] = [
     "Lighting & Reflections",
     "Shadows & Ray Tracing",
     "Water & Volumetrics",
-    "Textures, LOD & World",
+    "World & Detail",
+    "Advanced & LOD Distance",
 ];
 
+/// Confirmed no-op title settings (no reader exists in the game binary): hidden
+/// from the F10 UI to reduce clutter while remaining loadable from `settings.ini`.
+fn hidden_untested(key: &str) -> bool {
+    matches!(key, "desired_fps" | "graphics_quality_preset" | "texture_quality" | "sharpen_intensity")
+}
+
+/// Vendor-gated layout keys: hide NVIDIA-only options on non-NVIDIA GPUs and
+/// AMD-only options on NVIDIA GPUs so players only see relevant controls.
+fn hidden_for_vendor(key: &str, vendor_id: Option<u32>) -> bool {
+    const AMD: u32 = 0x1002;
+    const NVIDIA: u32 = 0x10de;
+    let Some(vendor) = vendor_id else {
+        return false;
+    };
+    let nvidia_only = matches!(key, "reflex" | "+mfg_unlocker" | "+fg_backend" | "*heap" | "nvapi_cvv");
+    let amd_only = matches!(key, "antilag2");
+    (nvidia_only && vendor != NVIDIA) || (amd_only && vendor == NVIDIA && vendor != AMD)
+}
+
 fn graphics_section(key: &str) -> usize {
-    if key.contains("shadow") || key.starts_with("rt_") || key.starts_with("bvh") {
+    if key.starts_with("texture_distance_")
+        || key.starts_with("tex_")
+        || matches!(
+            key,
+            "texture_level_bias"
+                | "texture_upgrades_a_frame"
+                | "texture_streaming_quality"
+                | "decoration_texture_shift"
+                | "small_cull_threshold"
+                | "async_compute_enabled"
+                | "transfer_queues_enabled"
+                | "vrs_enabled"
+                | "map_msaa"
+                | "lens_flares_screen_res_div_exponent"
+                | "ssro_sample_count"
+        )
+    {
+        4
+    } else if key.contains("shadow") || key.starts_with("rt_") || key.starts_with("bvh") {
         1
     } else if key.starts_with("water") || key.starts_with("volumetrics") {
         2
-    } else if key.starts_with("tex_")
-        || key.contains("lod")
+    } else if key.contains("lod")
         || key.contains("texture")
-        || key.contains("mip")
-        || key.contains("cull")
-        || key.contains("decoration")
         || key.starts_with("grass")
         || key.starts_with("tree")
         || key.starts_with("vehicle")
+        || key.starts_with("people")
         || key.starts_with("ped")
+        || key.starts_with("weapon")
         || key.starts_with("hair")
         || key.starts_with("fur")
+        || key.starts_with("decal")
+        || key.starts_with("damage")
+        || key.starts_with("imposter")
+        || key.starts_with("deepsurface")
+        || key.starts_with("tessellation")
+        || key.starts_with("pom_")
+        || key.starts_with("timecycle")
     {
         3
     } else {
@@ -135,9 +184,14 @@ fn graphics_section(key: &str) -> usize {
     }
 }
 
-/// The 4 pages with every option placed in one of them.
+/// The 5 pages with every relevant option placed in one of them.
 fn tabs(s: &State) -> Vec<Tab> {
+    tabs_for_vendor(s, larp_gpu::adapter_vendor_id())
+}
+
+fn tabs_for_vendor(s: &State, vendor_id: Option<u32>) -> Vec<Tab> {
     let find = |key: &str| s.opts.iter().position(|o| o.def.key == key);
+    let upscaling = upscaler_on(s);
     let mut placed = vec![false; s.opts.len()];
     let mut tabs: Vec<Tab> = LAYOUT
         .iter()
@@ -150,6 +204,19 @@ fn tabs(s: &State) -> Vec<Tab> {
                     items: keys
                         .iter()
                         .filter_map(|&k| {
+                            // Mark placed even if filtered out so hidden vendor/contextual
+                            // options never leak back into a fallback "Other" section.
+                            if !k.starts_with('*') && !k.starts_with('+')
+                                && let Some(o) = find(k)
+                            {
+                                placed[o] = true;
+                            }
+                            if hidden_for_vendor(k, vendor_id) {
+                                return None;
+                            }
+                            if k == "scaling_mode" && upscaling {
+                                return None;
+                            }
                             if k == "*see" {
                                 return Some(Item::See);
                             }
@@ -181,7 +248,6 @@ fn tabs(s: &State) -> Vec<Tab> {
                                 return Some(Item::Console);
                             }
                             let o = find(k).filter(|&o| s.opts[o].def.page == Page::Picture)?;
-                            placed[o] = true;
                             Some(Item::Opt(o))
                         })
                         .collect(),
@@ -189,7 +255,7 @@ fn tabs(s: &State) -> Vec<Tab> {
                 .collect(),
         })
         .collect();
-    // Any remaining tested options go under "Other" in Display.
+    // Any future uncategorized tested options go under "Other" in Display.
     let other: Vec<Item> = (0..s.opts.len())
         .filter(|&o| !placed[o] && s.opts[o].def.page == Page::Picture)
         .map(Item::Opt)
@@ -197,11 +263,11 @@ fn tabs(s: &State) -> Vec<Tab> {
     if let Some(display_tab) = tabs.get_mut(1) {
         display_tab.sections.push(Section { title: "Other", items: other });
     }
-    // Group all untested/advanced graphics options into one clean `Graphics` page
-    // placed right after `Display` (before `Controls`).
+    // Group all untested/advanced graphics options into one tiered `Graphics` page
+    // placed right after `Display` (index 2: Performance, Display, Graphics, Controls, System).
     let mut gfx: Vec<Vec<Item>> = vec![Vec::new(); GRAPHICS_SECTIONS.len()];
     for (o, opt) in s.opts.iter().enumerate() {
-        if opt.def.page == Page::Untested {
+        if opt.def.page == Page::Untested && !hidden_untested(opt.def.key) {
             gfx[graphics_section(opt.def.key)].push(Item::Opt(o));
         }
     }
@@ -212,7 +278,7 @@ fn tabs(s: &State) -> Vec<Tab> {
         .filter(|sec| !sec.items.is_empty())
         .collect();
     if !gfx_sections.is_empty() {
-        let insert_at = tabs.len().saturating_sub(1);
+        let insert_at = 2.min(tabs.len());
         tabs.insert(insert_at, Tab { name: "Graphics", sections: gfx_sections });
     }
     for t in &mut tabs {
@@ -642,8 +708,13 @@ fn view(s: &State) -> View {
                     let fixed = super::extra::fixed(i);
                     let values: Vec<String> = o.values.iter().map(|v| super::extra::name(v.1).to_owned()).collect();
                     let off_on = o.values.len() == 2 && o.values.iter().all(|v| v.1.starts_with("menu.choice.o"));
+                    let label = if o.key == "graphics_preset" {
+                        "Graphics Preset".to_owned()
+                    } else {
+                        t(&format!("look.start.{}.label", o.key)).to_owned()
+                    };
                     Line::Row {
-                        label: t(&format!("look.start.{}.label", o.key)).to_owned(),
+                        label,
                         value: values[at].clone(),
                         control: if off_on { Control::Switch(o.values[at].0 == "1") } else { Control::Choice },
                         values,
@@ -947,11 +1018,16 @@ fn upscaler_on(s: &State) -> bool {
     opt_of(s, "upscaler").and_then(value_of).is_none_or(|v| v != 0.0)
 }
 
-/// Whether the option does nothing as the others stand.
+/// Whether the option does nothing as the others stand (auto-dimmed in the list).
 fn unused(s: &State, opt: &super::Opt) -> bool {
     match opt.def.key {
-        "scaling_mode" => upscaler_on(s),
-        "upscaler_mode" => !upscaler_on(s),
+        "scaling_mode" | "taa" => upscaler_on(s),
+        "upscaler_mode" | "upscaler_sharpening" => !upscaler_on(s),
+        "frame_generator" => opt_of(s, "frame_generation").and_then(value_of).unwrap_or(0.0) == 0.0,
+        "motion_blur_limit" | "motion_blur_scale" => {
+            opt_of(s, "motion_blur").and_then(value_of) == Some(0.0)
+        }
+        "sync_interval" => opt_of(s, "frame_rate").and_then(value_of).is_some_and(|v| v > 0.0),
         _ => false,
     }
 }
@@ -1637,7 +1713,16 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
         let mid = geo.y(mid_ref);
         match l {
             Line::Heading(title) => {
-                c.text(geo.x(lx0 + 4.0), geo.y(y0 + 21.0), title, heading_font, SKY);
+                let hmid = geo.y(y0 + 21.0);
+                // Crisp accent pip + section title + subtle trailing divider rule.
+                c.rect(geo.x(lx0 + 4.0), hmid - geo.s(7.0), geo.x(lx0 + 7.5), hmid + geo.s(7.0), CYAN, 0.9, true);
+                let tx = geo.x(lx0 + 16.0);
+                c.text(tx, hmid, title, heading_font, SKY);
+                let rule_x0 = tx + c.width(title, heading_font) + geo.s(14.0);
+                let rule_x1 = geo.x(lx1 - 6.0);
+                if rule_x0 + geo.s(20.0) < rule_x1 {
+                    c.rect(rule_x0, hmid, rule_x1, hmid + geo.s(1.2).max(1.0), BORDER, 0.75, false);
+                }
             }
             Line::Row { label, value, values, control, dim, pending } => {
                 let picked = i == v.picked;
@@ -1826,8 +1911,45 @@ mod tests {
         assert_eq!(graphics_section("shadow_soft_shadows"), 1);
         assert_eq!(graphics_section("rt_local_shadows"), 1);
         assert_eq!(graphics_section("water_quality"), 2);
-        assert_eq!(graphics_section("tex_lod_scale_hd"), 3);
+        assert_eq!(graphics_section("tree_quality"), 3);
+        assert_eq!(graphics_section("texture_distance_hd_models"), 4);
+        assert_eq!(graphics_section("tex_lod_scale_hd"), 4);
+        assert_eq!(graphics_section("async_compute_enabled"), 4);
         assert_eq!(graphics_section("lighting_quality"), 0);
+        assert!(hidden_untested("desired_fps"));
+        assert!(hidden_untested("texture_quality"));
+        assert!(!hidden_untested("water_quality"));
+    }
+
+    #[test]
+    fn vendor_filter_hides_irrelevant_gpu_rows() {
+        const AMD: u32 = 0x1002;
+        const NVIDIA: u32 = 0x10de;
+        // On AMD: hide NVIDIA-only controls, keep AMD Anti-Lag 2.
+        assert!(hidden_for_vendor("reflex", Some(AMD)));
+        assert!(hidden_for_vendor("+mfg_unlocker", Some(AMD)));
+        assert!(hidden_for_vendor("+fg_backend", Some(AMD)));
+        assert!(hidden_for_vendor("*heap", Some(AMD)));
+        assert!(hidden_for_vendor("nvapi_cvv", Some(AMD)));
+        assert!(!hidden_for_vendor("antilag2", Some(AMD)));
+        // On NVIDIA: hide AMD Anti-Lag 2, keep NVIDIA controls.
+        assert!(hidden_for_vendor("antilag2", Some(NVIDIA)));
+        assert!(!hidden_for_vendor("reflex", Some(NVIDIA)));
+        assert!(!hidden_for_vendor("*heap", Some(NVIDIA)));
+        // Before device init: hide nothing.
+        assert!(!hidden_for_vendor("reflex", None));
+        assert!(!hidden_for_vendor("antilag2", None));
+    }
+
+    #[test]
+    fn layout_has_dedicated_system_tab_and_clean_controls() {
+        let names: Vec<&str> = LAYOUT.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, ["Performance", "Display", "Controls", "System"]);
+        let controls = LAYOUT.iter().find(|(tab, _)| *tab == "Controls").unwrap();
+        assert!(!controls.1.iter().any(|(_, items)| items.contains(&"*quit") || items.contains(&"*see")));
+        let system = LAYOUT.iter().find(|(tab, _)| *tab == "System").unwrap();
+        assert!(system.1.iter().any(|(_, items)| items.contains(&"*restart") && items.contains(&"*quit")));
+        assert!(system.1.iter().any(|(_, items)| items.contains(&"+panel_shown") && !items.contains(&"+perf_overlay")));
     }
 
     #[test]
