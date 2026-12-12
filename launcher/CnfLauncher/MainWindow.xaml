@@ -274,6 +274,8 @@
                                                 <ComboBoxItem Tag="30" Content="30 FPS"/>
                                                 <ComboBoxItem Tag="40" Content="40 FPS (Recommended)"/>
                                                 <ComboBoxItem Tag="60" Content="60 FPS"/>
+                                                <ComboBoxItem Tag="120" Content="120 FPS"/>
+                                                <ComboBoxItem Tag="240" Content="240 FPS (Uncapped)"/>
                                             </ComboBox>
                                         </StackPanel>
 
