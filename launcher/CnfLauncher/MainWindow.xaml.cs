@@ -640,21 +640,32 @@ public partial class MainWindow : Window
     /// </summary>
     private async Task<bool> EnsureNrFilesAsync()
     {
-        if (File.Exists(NrDll) && File.Exists(NrExtractor)) return true;
+        var hasDll = File.Exists(NrDll);
+        var hasExtractor = NrLibraries.IsExtractorCurrent(CnfRoot);
+        if (hasDll && hasExtractor) return true;
         if (_nrBusy) return false;
         _nrBusy = true;
         NeuralCheck.IsEnabled = false;
         PlayButton.IsEnabled = false;
         RefreshNrControls();
         StatusText.Foreground = (Brush)FindResource("TextMuted");
-        StatusText.Text = $"Downloading DLSS 5 for AMD ({NrLibraries.DownloadSize})… 0%";
         try
         {
-            var progress = new Progress<int>(p => StatusText.Text = $"Downloading DLSS 5 for AMD ({NrLibraries.DownloadSize})… {p}%");
-            await NrLibraries.DownloadAsync(CnfRoot, progress);
+            if (hasDll)
+            {
+                StatusText.Text = "Updating DLSS 5 model extractor… 0%";
+                var progress = new Progress<int>(p => StatusText.Text = $"Updating DLSS 5 model extractor… {p}%");
+                await NrLibraries.DownloadExtractorAsync(CnfRoot, progress);
+                StatusText.Foreground = (Brush)FindResource("AccentGreen");
+                StatusText.Text = "✓ DLSS 5 model extractor updated — verified by SHA-256.";
+                return File.Exists(NrDll) && File.Exists(NrExtractor);
+            }
+            StatusText.Text = $"Downloading DLSS 5 for AMD ({NrLibraries.DownloadSize})… 0%";
+            var zipProgress = new Progress<int>(p => StatusText.Text = $"Downloading DLSS 5 for AMD ({NrLibraries.DownloadSize})… {p}%");
+            await NrLibraries.DownloadAsync(CnfRoot, zipProgress);
             StatusText.Foreground = (Brush)FindResource("AccentGreen");
             StatusText.Text = "✓ DLSS 5 for AMD installed — checked against the release's file.";
-            return File.Exists(NrDll);
+            return File.Exists(NrDll) && File.Exists(NrExtractor);
         }
         catch (Exception ex)
         {
