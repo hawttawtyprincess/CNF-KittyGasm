@@ -15,7 +15,7 @@
 //! elsewhere: atomics, the frame line's per-second figures ([`second`]) and the system's memory
 //! queries; no lock of the submission path is taken.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 /// The panel's size: off, small or medium.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -179,6 +179,23 @@ pub(crate) fn presented() {
 /// known), and the megabytes of title memory a frame copied.
 static BUSY: AtomicU32 = AtomicU32::new(u32::MAX);
 static COPIED: AtomicU32 = AtomicU32::new(u32::MAX);
+/// Latest AMD GPU edge and hotspot temperatures in °C (`0` = unavailable).
+static GPU_EDGE_C: AtomicI32 = AtomicI32::new(0);
+static GPU_HOTSPOT_C: AtomicI32 = AtomicI32::new(0);
+
+/// Publishes the latest GPU edge and hotspot temperatures (°C) from the background
+/// telemetry thread so the F9 overlays can display them with zero render-thread cost.
+pub(crate) fn set_gpu_temps(edge: Option<i32>, hotspot: Option<i32>) {
+    GPU_EDGE_C.store(edge.unwrap_or(0), Ordering::Relaxed);
+    GPU_HOTSPOT_C.store(hotspot.unwrap_or(0), Ordering::Relaxed);
+}
+
+/// Latest GPU edge and hotspot temperatures (°C), when available.
+pub(crate) fn gpu_temps() -> (Option<i32>, Option<i32>) {
+    let e = GPU_EDGE_C.load(Ordering::Relaxed);
+    let h = GPU_HOTSPOT_C.load(Ordering::Relaxed);
+    ((e > 0).then_some(e), (h > 0).then_some(h))
+}
 
 /// The frame line's figures of the second just counted (`host`'s meter).
 pub(crate) fn second(busy_percent: Option<f64>, copied_mb: f64) {
@@ -541,6 +558,17 @@ mod sampler {
                     format!("{busy}  {copied:.0} MB/frame"),
                     Tone::Value,
                 ));
+            }
+            let (edge_c, hot_c) = super::gpu_temps();
+            if edge_c.is_some() || hot_c.is_some() {
+                let text = match (edge_c, hot_c) {
+                    (Some(e), Some(h)) => format!("{e}°C  Hot {h}°C"),
+                    (Some(e), None) => format!("{e}°C"),
+                    (None, Some(h)) => format!("Hot {h}°C"),
+                    (None, None) => String::new(),
+                };
+                let hot_warn = edge_c.is_some_and(|e| e >= 85) || hot_c.is_some_and(|h| h >= 98);
+                rows.push(line("Temp", text, if hot_warn { Tone::Fixed } else { Tone::Value }));
             }
             // Memory: the process's committed private memory, labelled
             // Commit, not RAM: it counts pages committed whether in the PC's
