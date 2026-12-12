@@ -69,14 +69,10 @@ $env:LARP_SOUND_THREADS = '1'
 $env:LARP_APU_AHEAD = '1'
 # Cap pre-pinned previously-drawn graphics pipelines (fewer first-use hitches; 0=off, 1=all, N=first N).
 $env:LARP_KEEP_DRAWN_PIPELINES = '1500'
-# Profile mode: controller. The game sees the pad only, never mouse and keyboard (LARP_MNK_BINDINGS is then ignored).
-$env:LARP_CONTROLS = 'controller'
+# Input profile: auto (controller + mouse & keyboard seamlessly, custom binds in controls.ini).
+$env:LARP_CONTROLS = 'auto'
 $absent = @(Get-LibrarySets | Where-Object { @(Get-MissingFiles $bin $_).Count } | ForEach-Object { $_.name })
 if ($owned.Count) { $env:LARP_OWNED = ($owned | ForEach-Object { $Addons[$_].id }) -join ',' }
-# Mouse and keyboard as a pad, as bindings.ini (beside options.ini) binds them; without the file, the
-# fixed keyboard table.
-$bindings = Join-Path $here 'bindings.ini'
-if (Test-Path $bindings) { $env:LARP_MNK_BINDINGS = $bindings }
 
 $logs = Join-Path $here 'logs'
 New-Item -ItemType Directory -Force $env:LARP_CACHE_DIR, $env:LARP_DATA_DIR, $logs | Out-Null
@@ -93,10 +89,9 @@ Write-Host "game: $title, as an Xbox Series $(if ($SeriesS) { 'S' } else { 'X' }
 Write-Host "options.ini: $($opt['frame_rate']) frames a second, output size $($opt['resolution']), stream budget $($opt['stream_budget']), add-ons owned: $(if ($owned.Count) { $owned -join ', ' } else { 'none' })"
 if ($absent.Count) { Write-Host "not in bin\: $($absent -join ', ') (the game runs without; configure.cmd downloads them)" }
 Write-Host "log:  $log"
-# Shader compile workers: larp.exe detects the CPU and runs one per thread (up to 32) on every core.
-# No placement at all here. Set-Item, not $env: =, so the launcher's save, which rewrites every
-# $env:LARP_WORKER_PLACEMENT line from larp's own blob count, leaves this one alone.
-Set-Item -Path Env:LARP_WORKER_PLACEMENT -Value 'off'
+# Worker placement: leave LARP_WORKER_PLACEMENT unset so pipeline compile workers burst across all cores
+# (unless capped via LARP_PRELOAD_THREADS) while DirectStorage, shadow refresh, and reaper stay on E-cores
+# on hybrid Intel CPUs instead of competing with game threads on P-cores.
 $p = Start-Process -FilePath (Join-Path $bin 'larp.exe') -ArgumentList $args_ -NoNewWindow -PassThru `
     -RedirectStandardOutput $log -RedirectStandardError "$log.err"
 $null = $p.Handle

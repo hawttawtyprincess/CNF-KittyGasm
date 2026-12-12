@@ -215,7 +215,7 @@ public partial class MainWindow : Window
         report.AppendLine("StreamingBox:   " + CheckHit(RootCanvas, StreamingBox));
         report.AppendLine("AntiLagBox:     " + CheckHit(RootCanvas, AntiLagBox));
         report.AppendLine("GameStatusPill: " + CheckHit(RootCanvas, GameStatusPill));
-        report.AppendLine("CacheCold:      " + IsPipelineCacheCold(out var cachedNow) + " (" + cachedNow + " pipelines cached) -> LARP_WORKER_PLACEMENT=" + (IsPipelineCacheCold(out _) ? "off" : "on"));
+        report.AppendLine("CacheCold:      " + IsPipelineCacheCold(out var cachedNow) + " (" + cachedNow + " pipelines cached)");
         report.AppendLine("GameStatus:     " + GameStatusText.Text + " | missing: " + string.Join(", ", GameSetup.MissingInstallFiles()) + " | root: " + CnfRoot);
         var playBottom = PlayButton.TransformToAncestor(RootCanvas).Transform(new Point(0, PlayButton.ActualHeight)).Y;
         report.AppendLine($"PlayButton bottom Y={playBottom:0.0} (torso bottom=852, belly inner bottom~816)");
@@ -948,9 +948,19 @@ public partial class MainWindow : Window
             // Past 2x off Intel's cards Intel's own checks are patched in memory (LARP_XESS_UNLOCK): only then.
             var xessUnlock = XessMultiplier() is "3" or "4" && _hardware?.Vendor != GpuVendor.Intel;
             text = SetPsEnv(text, "LARP_XESS_UNLOCK", xessUnlock ? "1" : "0");
-            // While the pipeline cache is cold, let the compile workers use every core; once it is warm,
-            // keep them on the E-cores of hybrid Intel CPUs so the P-cores stay free for the game.
-            text = SetPsEnv(text, "LARP_WORKER_PLACEMENT", IsPipelineCacheCold(out _) ? "off" : "on");
+            // Remove legacy LARP_WORKER_PLACEMENT overrides ('off'/'on') so larp uses its built-in default:
+            // pipeline compile workers already burst across all cores, while DirectStorage/shadow/reaper stay on
+            // E-cores on hybrid Intel CPUs. Preserve an explicit user-set 'always' if present.
+            text = Regex.Replace(
+                text,
+                @"^\s*Set-Item\s+-Path\s+Env:LARP_WORKER_PLACEMENT\s+-Value\s+['""](?:off|on)['""][^\r\n]*\r?\n?",
+                "",
+                RegexOptions.Multiline | RegexOptions.IgnoreCase);
+            text = Regex.Replace(
+                text,
+                @"^\s*\$env:LARP_WORKER_PLACEMENT\s*=\s*['""](?:off|on)['""][^\r\n]*\r?\n?",
+                "",
+                RegexOptions.Multiline | RegexOptions.IgnoreCase);
             File.WriteAllText(LaunchPs1, text, utf8);
         }
 
