@@ -138,9 +138,15 @@ pub(super) const STARTS: &[Start] = &[
     },
     Start { key: "advisor", store: Store::Menu, values: ON_OFF, first: Some("LARP_NO_ADVISOR") },
     Start {
+        key: "panel_style",
+        store: Store::Menu,
+        values: &[("sleek", "Sleek Bar"), ("full", "Full Panel")],
+        first: Some("LARP_PANEL_STYLE"),
+    },
+    Start {
         key: "panel_shown",
         store: Store::Menu,
-        values: &[("0", "menu.choice.off"), ("mini", "look.perf.small"), ("1", "look.perf.medium")],
+        values: &[("0", "menu.choice.off"), ("1", "menu.choice.on")],
         first: None,
     },
     Start {
@@ -314,8 +320,11 @@ fn set_controls_value_at(path: &std::path::Path, key: &str, to: &str) -> std::io
 pub(super) fn current(s: &State, i: usize) -> usize {
     let o = &STARTS[i];
     if o.key == "panel_shown" {
-        // (What shows now: F9 changes it too.)
-        return larp_gpu::overlay::perf::size() as usize;
+        // (What shows now: F9 toggles the chosen style on/off.)
+        return usize::from(larp_gpu::overlay::perf::size() != larp_gpu::overlay::perf::Size::Off);
+    }
+    if o.key == "panel_style" {
+        return usize::from(larp_gpu::overlay::perf::preferred() == larp_gpu::overlay::perf::Size::Medium);
     }
     if o.key == "controls" {
         // Always reflect the live active input mode (auto / mnk / pad), whether set by the launcher or switched in F10.
@@ -353,8 +362,8 @@ fn default_of(o: &Start) -> usize {
 
 /// Whether what goes first (the environment, the command line) fixes the option.
 pub(super) fn fixed(i: usize) -> bool {
-    // `controls` switches live via `set_controls_mode_live` even when `launch.ps1` exports `LARP_CONTROLS`.
-    if STARTS[i].key == "controls" {
+    // `controls` and `panel_style` switch live in F10 even when passed via env vars.
+    if matches!(STARTS[i].key, "controls" | "panel_style") {
         return false;
     }
     match STARTS[i].first {
@@ -388,8 +397,13 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
         return;
     }
     if o.key == "panel_shown" {
-        // At once and not kept: the panel at the start is `perf_overlay`'s.
-        larp_gpu::overlay::perf::set_size(larp_gpu::overlay::perf::Size::of(to as u32));
+        // Toggle the preferred F9 bar on/off live (not persisted as on/off; style is persisted by `panel_style`).
+        let target = if to == 0 {
+            larp_gpu::overlay::perf::Size::Off
+        } else {
+            larp_gpu::overlay::perf::preferred()
+        };
+        larp_gpu::overlay::perf::set_size(target);
         println!("settings       menu: panel_shown -> {}", name(o.values[to].1));
         return;
     }
@@ -409,6 +423,16 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
             "settings       menu: controls -> {} (live; button icons update on restart)",
             name(o.values[to].1)
         );
+        return;
+    }
+    if o.key == "panel_style" {
+        let style = if value == "full" {
+            larp_gpu::overlay::perf::Size::Medium
+        } else {
+            larp_gpu::overlay::perf::Size::Small
+        };
+        larp_gpu::overlay::perf::set_preferred(style);
+        println!("settings       menu: panel_style -> {}", name(o.values[to].1));
         return;
     }
     if o.key.starts_with("panel_") {

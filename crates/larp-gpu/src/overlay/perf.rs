@@ -35,29 +35,69 @@ impl Size {
     }
 }
 
-/// Presses of F9 so far (the size is this modulo 3, [`Size::of`]), with the environment's start
-/// size; [`UNREAD`] until the environment was read.
-static TOGGLES: AtomicU32 = AtomicU32::new(UNREAD);
+/// Current displayed size (`Size::Off`, `Size::Small`, or `Size::Medium`), or [`UNREAD`] until
+/// initialized from the environment.
+static SHOWN: AtomicU32 = AtomicU32::new(UNREAD);
+/// Preferred bar style toggled by F9 (`Size::Small` = Sleek Bar, `Size::Medium` = Full Panel),
+/// or [`UNREAD`] until initialized from `LARP_PANEL_STYLE` / `LARP_PERF_OVERLAY`.
+static PREFERRED: AtomicU32 = AtomicU32::new(UNREAD);
+/// Incremented each time the panel opens from `Off`, so the 1-minute 1%-low history starts fresh.
+static SESSION: AtomicU32 = AtomicU32::new(0);
 const UNREAD: u32 = u32::MAX;
 
-/// [`TOGGLES`], read from the environment the first time.
-fn toggles() -> u32 {
-    let t = TOGGLES.load(Ordering::Acquire);
-    if t != UNREAD {
-        return t;
+/// Initializes [`SHOWN`] and [`PREFERRED`] from environment variables once.
+fn ensure_init() {
+    if SHOWN.load(Ordering::Acquire) != UNREAD && PREFERRED.load(Ordering::Acquire) != UNREAD {
+        return;
     }
     let start = match std::env::var("LARP_PERF_OVERLAY").unwrap_or_default().trim().to_ascii_lowercase().as_str() {
         "" | "0" | "off" => Size::Off,
-        "mini" | "small" => Size::Small,
+        "mini" | "small" | "sleek" => Size::Small,
         _ => Size::Medium,
     };
-    let _ = TOGGLES.compare_exchange(UNREAD, start as u32, Ordering::AcqRel, Ordering::Acquire);
-    TOGGLES.load(Ordering::Acquire)
+    let pref = match std::env::var("LARP_PANEL_STYLE").unwrap_or_default().trim().to_ascii_lowercase().as_str() {
+        "full" | "medium" | "large" | "big" => Size::Medium,
+        "sleek" | "small" | "mini" => Size::Small,
+        _ => match start {
+            Size::Medium => Size::Medium,
+            _ => Size::Small,
+        },
+    };
+    let _ = PREFERRED.compare_exchange(UNREAD, pref as u32, Ordering::AcqRel, Ordering::Acquire);
+    let _ = SHOWN.compare_exchange(UNREAD, start as u32, Ordering::AcqRel, Ordering::Acquire);
 }
 
 /// The panel's size now.
 pub fn size() -> Size {
-    Size::of(toggles())
+    ensure_init();
+    Size::of(SHOWN.load(Ordering::Acquire))
+}
+
+/// The preferred panel style toggled by F9 (`Size::Small` = Sleek Bar, `Size::Medium` = Full Panel).
+pub fn preferred() -> Size {
+    ensure_init();
+    match Size::of(PREFERRED.load(Ordering::Acquire)) {
+        Size::Medium => Size::Medium,
+        _ => Size::Small,
+    }
+}
+
+/// Sets the preferred panel style (`Size::Small` = Sleek Bar, `Size::Medium` = Full Panel) that F9
+/// toggles. If the panel is currently visible, switches it live right away.
+pub fn set_preferred(style: Size) {
+    ensure_init();
+    let target = match style {
+        Size::Medium => Size::Medium,
+        _ => Size::Small,
+    };
+    let _sampler = sampler::lock();
+    PREFERRED.store(target as u32, Ordering::Release);
+    let cur = Size::of(SHOWN.load(Ordering::Acquire));
+    if cur != Size::Off && cur != target {
+        SHOWN.store(target as u32, Ordering::Release);
+        super::hide_corner();
+        super::painted::sized(target);
+    }
 }
 
 /// Whether F9 is held, as last seen.
@@ -99,39 +139,56 @@ fn poll_key() {
 /// The time between two readings of F9 by [`poll_key`].
 const POLL_EVERY_MS: u64 = 50;
 
-/// The next size: small, medium, off, and small again.
+/// Toggles the preferred F9 overlay style cleanly between On and Off (never cycles through the
+/// other style).
 pub fn toggle() {
-    toggles();
+    ensure_init();
     // Under the sampler's lock, so that a panel being made as it is hidden
     // is not shown after.
     let _sampler = sampler::lock();
-    let now = Size::of(TOGGLES.fetch_add(1, Ordering::AcqRel).wrapping_add(1));
-    if now == Size::Off {
+    let cur = Size::of(SHOWN.load(Ordering::Acquire));
+    let next = if cur == Size::Off {
+        SESSION.fetch_add(1, Ordering::AcqRel);
+        match Size::of(PREFERRED.load(Ordering::Acquire)) {
+            Size::Medium => Size::Medium,
+            _ => Size::Small,
+        }
+    } else {
+        Size::Off
+    };
+    SHOWN.store(next as u32, Ordering::Release);
+    if next == Size::Off {
         super::hide_corner();
     }
-    super::painted::sized(now);
+    super::painted::sized(next);
 }
 
-/// Shows the panel at `size` from now on (the settings menu): as F9 would after enough presses.
+/// Shows or hides the panel at `size` from now on (the settings menu). Choosing `Small` or
+/// `Medium` also updates the preferred F9 style.
 pub fn set_size(size: Size) {
-    let t = toggles();
+    ensure_init();
     let _sampler = sampler::lock();
-    let ahead = (size as u32 + 3 - t % 3) % 3;
-    if ahead == 0 {
+    let cur = Size::of(SHOWN.load(Ordering::Acquire));
+    if size != Size::Off {
+        PREFERRED.store(size as u32, Ordering::Release);
+    }
+    if cur == size {
         return;
     }
-    TOGGLES.store(t + ahead, Ordering::Release);
-    if size == Size::Off {
+    if cur == Size::Off && size != Size::Off {
+        SESSION.fetch_add(1, Ordering::AcqRel);
+    }
+    SHOWN.store(size as u32, Ordering::Release);
+    if size == Size::Off || cur != Size::Off {
         super::hide_corner();
     }
     super::painted::sized(size);
 }
 
 /// Sessions of the panel so far: one more each time it shows after being off, so that its history
-/// starts anew then but not from size to size.
-fn session(t: u32) -> u32 {
-    // Each round of three presses is one session; the start size counts as the first round's.
-    t / 3
+/// starts anew then but not from style to style.
+fn session() -> u32 {
+    SESSION.load(Ordering::Acquire)
 }
 
 /// Frame generation now: frames shown for each of the title's (0: off), its name, whether it is
@@ -162,7 +219,7 @@ pub(super) fn generation() -> (u32, &'static str, bool, bool) {
 
 /// Whether the performance panel is currently open.
 pub(crate) fn shown() -> bool {
-    toggles() % 2 != 0
+    size() != Size::Off
 }
 
 /// Swap chain presents so far, on either path (the title's frames, and
@@ -241,6 +298,34 @@ fn frame_lows_match_the_sorted_tail_across_cutoffs_and_ties() {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn f9_toggles_only_preferred_style_on_and_off() {
+    set_size(Size::Off);
+    set_preferred(Size::Small);
+    assert_eq!(size(), Size::Off);
+    assert_eq!(preferred(), Size::Small);
+
+    toggle();
+    assert_eq!(size(), Size::Small);
+    toggle();
+    assert_eq!(size(), Size::Off);
+
+    // Switching preferred style while shown updates live, and F9 only toggles that style.
+    toggle();
+    assert_eq!(size(), Size::Small);
+    set_preferred(Size::Medium);
+    assert_eq!(size(), Size::Medium);
+    assert_eq!(preferred(), Size::Medium);
+    toggle();
+    assert_eq!(size(), Size::Off);
+    toggle();
+    assert_eq!(size(), Size::Medium);
+
+    set_preferred(Size::Small);
+    set_size(Size::Off);
+}
+
 mod sampler {
     use std::collections::VecDeque;
     use std::sync::{Mutex, MutexGuard};
@@ -248,7 +333,7 @@ mod sampler {
 
     use super::super::{Band, Panel, Row, Span, Tone};
     use crate::hostmem::{Place, Pool};
-    use super::{BUSY, COPIED, Ordering, PRESENTS, Size, TOGGLES, session, toggles};
+    use super::{BUSY, COPIED, Ordering, PRESENTS, Size, session};
 
     /// The panel's width in characters with English labels: its values are
     /// laid against it, and [`Panel::fit`] widens the panel when a
@@ -299,7 +384,7 @@ mod sampler {
     /// path).
     pub(crate) fn frame() {
         super::poll_key();
-        let size = Size::of(toggles());
+        let size = super::size();
         if size == Size::Off {
             return;
         }
@@ -309,14 +394,14 @@ mod sampler {
             return;
         }
         let mut held = lock();
-        let t = TOGGLES.load(Ordering::Acquire);
-        if Size::of(t) != Size::Medium {
+        if super::size() != Size::Medium {
             return;
         }
+        let cur_session = session();
         let now = Instant::now();
-        if held.as_ref().is_none_or(|s| s.session != session(t)) {
+        if held.as_ref().is_none_or(|s| s.session != cur_session) {
             *held = Some(Sampler {
-                session: session(t),
+                session: cur_session,
                 last: now,
                 times: VecDeque::with_capacity(graph(COLUMNS) + 1),
                 minute: VecDeque::new(),

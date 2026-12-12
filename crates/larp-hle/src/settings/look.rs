@@ -103,7 +103,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "System",
         &[
-            ("Performance Panel (F9)", &["+panel_shown", "+panel_corner", "+panel_scale", "+panel_opacity", "+panel_color", "+panel_small_detail", "+advisor"]),
+            ("Performance Panel (F9)", &["+panel_style", "+panel_shown", "+panel_corner", "+panel_scale", "+panel_opacity", "+panel_color", "+panel_small_detail", "+advisor"]),
             ("Menu & Language", &["*see", "*text", "language"]),
             ("Profiles & Session", &["*export", "*import", "*restart", "*quit"]),
         ],
@@ -740,10 +740,11 @@ fn view(s: &State) -> View {
                     let fixed = super::extra::fixed(i);
                     let values: Vec<String> = o.values.iter().map(|v| super::extra::name(v.1).to_owned()).collect();
                     let off_on = o.values.len() == 2 && o.values.iter().all(|v| v.1.starts_with("menu.choice.o"));
-                    let label = if o.key == "graphics_preset" {
-                        "Graphics Preset".to_owned()
-                    } else {
-                        t(&format!("look.start.{}.label", o.key)).to_owned()
+                    let label = match o.key {
+                        "graphics_preset" => "Graphics Preset".to_owned(),
+                        "panel_style" => "F9 Bar Style".to_owned(),
+                        "panel_shown" => "F9 Overlay".to_owned(),
+                        _ => t(&format!("look.start.{}.label", o.key)).to_owned(),
                     };
                     Line::Row {
                         label,
@@ -899,16 +900,23 @@ fn view(s: &State) -> View {
             if is_fixed {
                 notes.push(larp_core::i18n::format("look.start.fixed_by", &[&o.first.unwrap_or("")]));
             }
-            let (label, about) = if o.key == "graphics_preset" {
-                (
+            let (label, about) = match o.key {
+                "graphics_preset" => (
                     "Graphics Preset".to_owned(),
                     "Live 1-click presets tuned for frame pacing & 1% lows. Backs up your current settings so Restore Previous brings them right back.".to_owned(),
-                )
-            } else {
-                (
+                ),
+                "panel_style" => (
+                    "F9 Bar Style".to_owned(),
+                    "Choose which overlay F9 toggles: Sleek Bar (compact FPS, ms, 1%, GPU & hotspot temps) or Full Panel (frame graph & VRAM breakdown). Saved across launches.".to_owned(),
+                ),
+                "panel_shown" => (
+                    "F9 Overlay".to_owned(),
+                    "Show or hide your chosen F9 performance overlay right now (same as pressing F9).".to_owned(),
+                ),
+                _ => (
                     t(&format!("look.start.{}.label", o.key)).to_owned(),
                     t(&format!("look.start.{}.about", o.key)).to_owned(),
-                )
+                ),
             };
             (
                 label,
