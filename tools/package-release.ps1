@@ -33,6 +33,7 @@ param(
     [Parameter(Mandatory)] [string]$Out,
     [string]$LarpExe,
     [string]$ShaderDir,
+    [string]$ExtractorExe,
     [string]$Commit,
     [string[]]$AddShaders = @()
 )
@@ -92,6 +93,10 @@ if (Test-Path -LiteralPath $launchPs1) { $files['bin/launch.ps1'] = [IO.File]::R
 if ($files.Contains('START-HERE.txt')) {
     $text = [Text.Encoding]::ASCII.GetString($files['START-HERE.txt']) -replace 'v\d+\.\d+\.\d+', $tag
     $files['START-HERE.txt'] = [Text.Encoding]::ASCII.GetBytes($text)
+}
+if ($ExtractorExe) {
+    if (-not (Test-Path -LiteralPath $ExtractorExe)) { throw "not found: $ExtractorExe" }
+    $files['bin/dlssnr/model-tools/dlssnr_extract_model.exe'] = [IO.File]::ReadAllBytes((Resolve-Path $ExtractorExe).Path)
 }
 $missingTwin = @()
 foreach ($name in $shipped) {
