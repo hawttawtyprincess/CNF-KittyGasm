@@ -377,15 +377,27 @@ pub(crate) fn end_title(why: &'static str, then: Box<dyn FnOnce() + Send>) {
         return;
     }
     tracing::info!("title: constraining then suspending ({why})");
+    // Hard watchdog: if `gameinput::shutdown()` or `save_pipeline_cache()`
+    // ever stalls on a deadlocked HID handle or background thread, force-exit
+    // cleanly so Quit Game / Restart from F10 never hangs indefinitely.
+    std::thread::spawn(|| {
+        std::thread::sleep(SUSPEND_DEADLINE + Duration::from_secs(4));
+        // SAFETY: last-resort clean process termination after shutdown deadline.
+        unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+    });
     // Whoever comes first (the routines or the deadline) runs `then`; the
     // other waits for it, so the process never ends halfway through.
     let then = std::sync::Arc::new(Mutex::new(Some(then)));
     let finish = move |how: &str| {
-        let mut then = then.lock().unwrap_or_else(|e| e.into_inner());
+        let callback = {
+            let mut guard = then.lock().unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
+        let Some(callback) = callback else {
+            return;
+        };
         tracing::info!("title: ending ({how})");
-        if let Some(then) = then.take() {
-            then();
-        }
+        callback();
         end();
     };
     let late = finish.clone();
@@ -410,6 +422,14 @@ const RELAUNCHED_FROM: &str = "LARP_RELAUNCHED_FROM";
 /// Starts `larp` again with `args` (after the title has suspended); the
 /// new process waits until this one has ended.
 pub(crate) fn relaunch(args: Vec<std::ffi::OsString>) {
+    relaunch_without_env(args, Vec::new());
+}
+
+/// Starts `larp` again with `args`, clearing `remove_env` variables so the
+/// fresh process re-reads menu/settings files cleanly, and passes an inherited
+/// process handle via `LARP_RELAUNCHED_FROM` so the new process waits for this
+/// one to finish terminating before touching D3D12 or game files.
+pub(crate) fn relaunch_without_env(args: Vec<std::ffi::OsString>, remove_env: Vec<&'static str>) {
     use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
     let mut me: HANDLE = std::ptr::null_mut();
     // SAFETY: an inheritable duplicate of our own process handle.
@@ -427,6 +447,9 @@ pub(crate) fn relaunch(args: Vec<std::ffi::OsString>) {
     let spawned = std::env::current_exe().and_then(|exe| {
         let mut command = std::process::Command::new(exe);
         command.args(&args);
+        for var in &remove_env {
+            command.env_remove(var);
+        }
         if duplicated {
             command.env(RELAUNCHED_FROM, (me as usize).to_string());
         }

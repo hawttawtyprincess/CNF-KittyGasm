@@ -214,6 +214,25 @@ const LEFT_SHOULDER: u32 = 0x400;
 const RIGHT_SHOULDER: u32 = 0x800;
 const LEFT_STICK: u32 = 0x1000;
 const RIGHT_STICK: u32 = 0x2000;
+/// Internal host-only button bit (Xbox Guide / PlayStation PS / Switch Home)
+/// used to toggle the F10 menu from a controller. Masked out by
+/// [`TITLE_BUTTONS`] before readings are handed to the title.
+pub(super) const GUIDE: u32 = 0x4000;
+/// The 14 console `GameInputGamepadButtons` bits that the title may see.
+const TITLE_BUTTONS: u32 = MENU
+    | VIEW
+    | A
+    | B
+    | X
+    | Y
+    | UP
+    | DOWN
+    | LEFT
+    | RIGHT
+    | LEFT_SHOULDER
+    | RIGHT_SHOULDER
+    | LEFT_STICK
+    | RIGHT_STICK;
 
 /// Devices: host pad slots, the keyboard's stand-in pad, the keyboard.
 const PADS: usize = 4;
@@ -588,10 +607,11 @@ fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, 
         .fold(0, |all, (_, action)| all | action);
     for pad in pads.iter().flatten() {
         // Controller toggle for the F10 settings menu (Issue #32):
-        // View + Menu (Back+Start / Create+Options) or LB + RB + View.
+        // Center Guide / PS / Home button, or View + Menu, or LB + RB + View.
         const CHORD_VIEW_MENU: u32 = VIEW | MENU;
         const CHORD_BUMPERS_VIEW: u32 = LEFT_SHOULDER | RIGHT_SHOULDER | VIEW;
-        if (pad.buttons & CHORD_VIEW_MENU) == CHORD_VIEW_MENU
+        if (pad.buttons & GUIDE) != 0
+            || (pad.buttons & CHORD_VIEW_MENU) == CHORD_VIEW_MENU
             || (pad.buttons & CHORD_BUMPERS_VIEW) == CHORD_BUMPERS_VIEW
         {
             held |= menu::TOGGLE;
@@ -700,6 +720,29 @@ fn menu_poll_state_boundary_between_analog_drift_and_digital_close_button() {
     assert!(sw_chord.active(mh, mb, &mv, at_1s));
     assert!(!sw_chord.active(held_drift, btns_drift, &vks_drift, at_1s + Duration::from_millis(50)));
     assert!(!sw_chord.active(ch, cb, &cv, t0 + menu::SWALLOW_MAX));
+}
+
+#[cfg(test)]
+#[test]
+fn guide_button_toggles_menu_and_is_stripped_from_title_buttons() {
+    use crate::settings as menu;
+
+    let guide_pad = PadState { buttons: GUIDE, ..Default::default() };
+    assert!(guide_pad.pressed());
+    let (held, pad_buttons, _) = menu_poll_state(&[Some(guide_pad), None, None, None], &[]);
+    assert_eq!(held, menu::TOGGLE);
+    assert_eq!(pad_buttons, GUIDE);
+    // Title readings mask out GUIDE while keeping all 14 console buttons.
+    assert_eq!((GUIDE | A | MENU) & TITLE_BUTTONS, A | MENU);
+    assert_eq!(GUIDE & TITLE_BUTTONS, 0);
+
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Input::XboxController::XINPUT_GAMEPAD;
+        let xpad = XINPUT_GAMEPAD { wButtons: 0x0400, ..Default::default() };
+        assert_eq!(host::convert(&xpad).buttons, GUIDE);
+        assert_eq!(host::xinput_buttons(GUIDE), 0);
+    }
 }
 
 #[repr(C)]
@@ -1007,13 +1050,13 @@ impl Hub {
     /// Reads the host once; device callbacks run on the calling thread.
     fn poll(&self) {
         stats::poll_begins();
-        let (pads, keys) = {
+        let (mut pads, keys) = {
             let asked = Instant::now();
             let mut source = lock(&self.source);
             let wait = asked.elapsed();
             let mut pads: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
             // `LARP_TRAINER=1`: publish host pad buttons to Z-ROX's shared page and hold menu buttons while open.
-            let all_buttons = pads.iter().flatten().fold(0u32, |b, p| b | p.buttons);
+            let all_buttons = pads.iter().flatten().fold(0u32, |b, p| b | (p.buttons & TITLE_BUTTONS));
             let held_by_trainer = menu_share::exchange(all_buttons);
             if held_by_trainer != 0 {
                 for pad in pads.iter_mut().flatten() {
@@ -1031,6 +1074,10 @@ impl Hub {
         // Neutralise mapped mouse buttons as well as host keys/pads while
         // the settings overlay or pipeline prewarm owns input.
         let blocked = menu_input(&pads, &keys) || larp_gpu::pipeline::holding_input();
+        // Never leak host-only bits (Xbox Guide / PS / Home) into title readings.
+        for pad in pads.iter_mut().flatten() {
+            pad.buttons &= TITLE_BUTTONS;
+        }
         let events = self.state().poll(&self.devices, pads, keys, blocked);
         stats::polled();
         self.deliver(events);
@@ -1799,7 +1846,40 @@ mod host {
         }
     }
 
-    const BUTTONS: [(u16, u32); 14] = [
+    /// Undocumented XInput Guide button bit exposed by `XInputGetStateEx` (ordinal 100).
+    const XINPUT_GAMEPAD_GUIDE: u16 = 0x0400;
+
+    /// Loads `XInputGetStateEx` (ordinal 100) from `xinput1_4.dll` / `xinput1_3.dll`
+    /// so the center Xbox Guide button is readable alongside normal XInput state;
+    /// falls back cleanly to standard `XInputGetState` if unavailable.
+    unsafe fn get_xinput_state(slot: u32, state: &mut XINPUT_STATE) -> u32 {
+        use std::sync::OnceLock;
+        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        use windows_sys::core::w;
+
+        type GetStateExFn = unsafe extern "system" fn(u32, *mut XINPUT_STATE) -> u32;
+        static GET_STATE_EX: OnceLock<Option<GetStateExFn>> = OnceLock::new();
+        let get_ex = *GET_STATE_EX.get_or_init(|| {
+            for dll in [w!("xinput1_4.dll"), w!("xinput1_3.dll")] {
+                // SAFETY: NUL-terminated system DLL name; module stays loaded for process lifetime.
+                let module = unsafe { LoadLibraryW(dll) };
+                if module.is_null() {
+                    continue;
+                }
+                // SAFETY: ordinal 100 is `XInputGetStateEx` with identical ABI to `XInputGetState`.
+                if let Some(proc) = unsafe { GetProcAddress(module, 100usize as *const u8) } {
+                    return Some(unsafe { std::mem::transmute::<_, GetStateExFn>(proc) });
+                }
+            }
+            None
+        });
+        match get_ex {
+            Some(f) => unsafe { f(slot, state) },
+            None => unsafe { XInputGetState(slot, state) },
+        }
+    }
+
+    const BUTTONS: [(u16, u32); 15] = [
         (XINPUT_GAMEPAD_START, MENU),
         (XINPUT_GAMEPAD_BACK, VIEW),
         (XINPUT_GAMEPAD_A, A),
@@ -1814,6 +1894,7 @@ mod host {
         (XINPUT_GAMEPAD_RIGHT_SHOULDER, RIGHT_SHOULDER),
         (XINPUT_GAMEPAD_LEFT_THUMB, LEFT_STICK),
         (XINPUT_GAMEPAD_RIGHT_THUMB, RIGHT_STICK),
+        (XINPUT_GAMEPAD_GUIDE, GUIDE),
     ];
 
     /// Raw values, no dead zone: titles apply their own.
@@ -1833,9 +1914,12 @@ mod host {
         }
     }
 
-    /// Our button bits as XInput's.
+    /// Our console button bits as XInput's (excludes host-only `GUIDE`).
     pub(super) fn xinput_buttons(buttons: u32) -> u16 {
-        BUTTONS.iter().filter(|(_, bit)| buttons & bit != 0).fold(0, |all, (host, _)| all | host)
+        BUTTONS
+            .iter()
+            .filter(|(_, bit)| *bit != GUIDE && buttons & bit != 0)
+            .fold(0, |all, (host, _)| all | host)
     }
 
     /// Native PlayStation HID pad IDs currently assigned to each slot.
@@ -1882,8 +1966,8 @@ mod host {
             if CONNECTED[slot].load(Ordering::Relaxed) {
                 let mut state = XINPUT_STATE::default();
                 let asked = Instant::now();
-                // SAFETY: room for the state.
-                let failed = unsafe { XInputGetState(slot as u32, &mut state) } != 0;
+                // SAFETY: room for the state (`XInputGetStateEx` keeps the Guide bit).
+                let failed = unsafe { get_xinput_state(slot as u32, &mut state) } != 0;
                 stats::get_state(asked.elapsed(), !failed);
                 if !failed {
                     ps_slot(slot, u64::MAX);

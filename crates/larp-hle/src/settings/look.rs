@@ -103,7 +103,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "System",
         &[
-            ("Performance Panel (F9)", &["+panel_style", "+panel_shown", "+panel_corner", "+panel_scale", "+panel_opacity", "+panel_color", "+panel_small_detail", "+advisor"]),
+            ("Performance Panel (F9)", &["+panel_shown", "+panel_style", "+panel_corner", "+panel_scale", "+panel_opacity", "+panel_color", "+panel_small_detail", "+advisor"]),
             ("Menu & Language", &["*see", "*text", "language"]),
             ("Profiles & Session", &["*export", "*import", "*restart", "*quit"]),
         ],
@@ -441,7 +441,9 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                         s.menu.note = Some(t("look.restart.again").to_owned());
                     } else {
                         menu::apply_staged(s);
-                        if !super::extra::restart() {
+                        if super::extra::restart() {
+                            menu::close(s);
+                        } else {
                             s.menu.note = Some(t("look.restart.failed").to_owned());
                         }
                     }
@@ -678,24 +680,40 @@ fn view(s: &State) -> View {
                     pending: false,
                     staged: false,
                 },
-                Item::Restart => Line::Row {
-                    label: t("look.restart.label").to_owned(),
-                    value: t("look.restart.value").to_owned(),
-                    values: vec![t("look.restart.value").to_owned()],
-                    control: Control::Choice,
-                    dim: false,
-                    pending: false,
-                    staged: false,
-                },
-                Item::Quit => Line::Row {
-                    label: t("look.quit.label").to_owned(),
-                    value: t("look.quit.value").to_owned(),
-                    values: vec![t("look.quit.value").to_owned()],
-                    control: Control::Choice,
-                    dim: false,
-                    pending: false,
-                    staged: false,
-                },
+                Item::Restart => {
+                    let armed = s.menu.note.as_deref() == Some(t("look.restart.again"));
+                    let val = if armed {
+                        "Press again to confirm".to_owned()
+                    } else {
+                        t("look.restart.value").to_owned()
+                    };
+                    Line::Row {
+                        label: t("look.restart.label").to_owned(),
+                        value: val.clone(),
+                        values: vec![val],
+                        control: Control::Choice,
+                        dim: false,
+                        pending: false,
+                        staged: armed,
+                    }
+                }
+                Item::Quit => {
+                    let quit_armed = s.menu.note.as_deref() == Some(t("look.quit.again"));
+                    let val = if quit_armed {
+                        "Press again to confirm".to_owned()
+                    } else {
+                        t("look.quit.value").to_owned()
+                    };
+                    Line::Row {
+                        label: t("look.quit.label").to_owned(),
+                        value: val.clone(),
+                        values: vec![val],
+                        control: Control::Choice,
+                        dim: false,
+                        pending: false,
+                        staged: quit_armed,
+                    }
+                }
                 Item::KeyboardDriving => {
                     let on = mouse::keyboard_driving_wanted();
                     let pending = on != crate::vehicle::keyboard_driving();
