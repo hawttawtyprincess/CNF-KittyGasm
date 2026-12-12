@@ -150,6 +150,7 @@ struct Look {
     at: Option<Instant>,
     figures: Option<Figures>,
     heaps: u64,
+    spares: usize,
     governor: DynamicGovernor,
 }
 
@@ -158,6 +159,7 @@ static LOOK: Mutex<Look> = Mutex::new(Look {
     at: None,
     figures: None,
     heaps: 0,
+    spares: SPARES_TIGHT,
     governor: DynamicGovernor::new(),
 });
 
@@ -191,6 +193,8 @@ fn look() -> (Option<Figures>, u64) {
         add(LOOKS_OVER, 1);
     }
     let (figures, heaps) = (l.figures, l.heaps);
+    let next_spares = spare_blocks_with_hysteresis(figures, l.spares);
+    l.spares = next_spares;
     let gov_change = if dynamic_vram_enabled() {
         l.governor.step(figures, now)
     } else {
@@ -213,28 +217,66 @@ fn look() -> (Option<Figures>, u64) {
             "card memory: dynamic VRAM stage {old_stage} -> {new_stage} (max_tex_dim={max_dim}, drop=-{tex_drop}; {reason})"
         );
     }
-    crate::texheap::keep_spares(spare_blocks(figures));
+    crate::texheap::keep_spares(next_spares);
     (figures, heaps)
 }
 
-/// Empty heaps each of the streamed textures' pools keeps while the use is
-/// at or under the target: 64 of them, 4 GiB of a pool.
-pub(crate) const SPARES_ROOM: usize = 64;
-/// The same while the use is over the target, or the system reports no
-/// figures.
+/// Maximum empty heaps kept per streamed-texture pool (`<= 12` blocks), scaled
+/// down dynamically as target headroom shrinks so empty 128/64/32 MiB heaps are
+/// handed back to Windows before VRAM approaches the PCIe paging cliff.
+pub(crate) const SPARES_ROOM: usize = 12;
+/// Minimum empty heaps kept per pool when use exceeds target, headroom is
+/// tight, or the system reports no figures.
 pub(crate) const SPARES_TIGHT: usize = 2;
+/// Hysteresis band required before lowering an already-raised spare count.
+const SPARE_HYSTERESIS_BYTES: u64 = 256 << 20;
 
-/// How many empty heaps each of the streamed textures' pools keeps, by the
-/// card's memory: [`SPARES_ROOM`] with the use at or under the target (the
-/// kept heaps are in the use, so they go as soon as it passes), else
-/// [`SPARES_TIGHT`]. Said to the allocator at each look (`crate::texheap`
-/// `keep_spares`), the one place the layer reads the use against the
-/// target once a frame.
-pub(crate) fn spare_blocks(figures: Option<Figures>) -> usize {
+/// Computes the unbuffered target spare count for `figures` and heap `block`
+/// size by scaling linearly with half of available target headroom.
+pub(crate) fn spare_blocks_for_block(figures: Option<Figures>, block: u64) -> usize {
+    let block = block.max(1);
     match figures {
-        Some(f) if f.used <= f.target() => SPARES_ROOM,
+        Some(f) if f.used <= f.target() => {
+            let headroom = f.target().saturating_sub(f.used);
+            ((headroom / 2 / block) as usize).clamp(SPARES_TIGHT, SPARES_ROOM)
+        }
         _ => SPARES_TIGHT,
     }
+}
+
+/// Updates the spare block target for `block` with a `256 MiB` hysteresis band
+/// before lowering from `current`, while raising immediately when headroom grows.
+pub(crate) fn spare_blocks_with_hysteresis_for_block(
+    figures: Option<Figures>,
+    current: usize,
+    block: u64,
+) -> usize {
+    let block = block.max(1);
+    let raw = spare_blocks_for_block(figures, block);
+    if raw >= current {
+        return raw;
+    }
+    let Some(f) = figures else {
+        return SPARES_TIGHT;
+    };
+    if f.used > f.target() {
+        return SPARES_TIGHT;
+    }
+    let headroom = f.target().saturating_sub(f.used);
+    let padded = (((headroom + SPARE_HYSTERESIS_BYTES) / 2 / block) as usize)
+        .clamp(SPARES_TIGHT, SPARES_ROOM);
+    if padded < current { padded } else { current }
+}
+
+/// Updates the spare block target with a `256 MiB` hysteresis band before
+/// lowering from `current`, while raising immediately when headroom grows.
+pub(crate) fn spare_blocks_with_hysteresis(figures: Option<Figures>, current: usize) -> usize {
+    spare_blocks_with_hysteresis_for_block(figures, current, crate::texheap::block())
+}
+
+#[cfg(test)]
+pub(crate) fn spare_blocks(figures: Option<Figures>) -> usize {
+    spare_blocks_for_block(figures, crate::texheap::block())
 }
 
 /// The card's memory as the layer goes by it this frame; `None`: the
@@ -838,9 +880,13 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Figures, SPARES_ROOM, SPARES_TIGHT, spare_blocks};
+    use super::{
+        Figures, SPARES_ROOM, SPARES_TIGHT, spare_blocks, spare_blocks_for_block,
+        spare_blocks_with_hysteresis_for_block,
+    };
 
     const GB: u64 = 1 << 30;
+    const MB: u64 = 1 << 20;
 
     fn figures(budget: u64, used: u64) -> Option<Figures> {
         Some(Figures { budget, system: budget, used })
@@ -854,9 +900,27 @@ mod tests {
     }
 
     #[test]
-    fn heaps_are_kept_with_the_use_at_the_target() {
+    fn spares_scale_down_as_headroom_shrinks() {
+        let block = 128 * MB;
         let target = figures(16 * GB, 0).unwrap().target();
-        assert_eq!(spare_blocks(figures(16 * GB, target)), SPARES_ROOM);
+        assert_eq!(spare_blocks_for_block(figures(16 * GB, target), block), SPARES_TIGHT);
+        assert_eq!(spare_blocks_for_block(figures(16 * GB, target - 1024 * MB), block), 4);
+        assert_eq!(spare_blocks_for_block(figures(16 * GB, target - 2048 * MB), block), 8);
+        assert_eq!(spare_blocks_for_block(figures(16 * GB, target - 4096 * MB), block), SPARES_ROOM);
+    }
+
+    #[test]
+    fn hysteresis_prevents_thrashing_on_small_headroom_dips() {
+        let block = 128 * MB;
+        let target = figures(16 * GB, 0).unwrap().target();
+        let high = spare_blocks_with_hysteresis_for_block(figures(16 * GB, target - 2048 * MB), SPARES_TIGHT, block);
+        assert_eq!(high, 8);
+        // Small dip (128 MiB < 256 MiB hysteresis) holds at 8.
+        let held = spare_blocks_with_hysteresis_for_block(figures(16 * GB, target - 1920 * MB), high, block);
+        assert_eq!(held, 8);
+        // Larger dip (512 MiB > 256 MiB hysteresis) lowers cleanly.
+        let lowered = spare_blocks_with_hysteresis_for_block(figures(16 * GB, target - 1536 * MB), high, block);
+        assert!(lowered < high);
     }
 
     #[test]
@@ -879,9 +943,9 @@ mod tests {
 
     #[test]
     fn a_small_card_follows_its_own_target() {
-        let f = figures(4 * GB, 3 * GB);
-        assert!(3 * GB < f.unwrap().target());
-        assert_eq!(spare_blocks(f), SPARES_ROOM);
+        let f = figures(4 * GB, 2 * GB);
+        assert!(2 * GB < f.unwrap().target());
+        assert_eq!(spare_blocks_for_block(f, 32 * MB), SPARES_ROOM);
         assert_eq!(spare_blocks(figures(4 * GB, 4 * GB - (100 << 20))), SPARES_TIGHT);
     }
 }
