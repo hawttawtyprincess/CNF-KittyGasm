@@ -462,15 +462,23 @@ const COMMIT_SAMPLE_INTERVAL: Duration = Duration::from_secs(30);
 static DRAWN_COMMIT_LOW: AtomicBool = AtomicBool::new(false);
 static DRAWN_COMMIT_WARNED: AtomicBool = AtomicBool::new(false);
 
+/// Default cap on kept drawn graphics pipelines when `LARP_KEEP_DRAWN_PIPELINES` is unset
+/// (KittyGasm AMD default: keeps warm/hot pipelines resident without unbounded RAM growth).
+const DEFAULT_KEEP_DRAWN_PIPELINES: usize = 1500;
+
 /// Parses `LARP_KEEP_DRAWN_PIPELINES`:
 /// - `0` / `off` / `false` / `no` -> `0` (disabled)
 /// - integer >= 2 (e.g. `1500`) -> keep at most the first N drawn pipelines
-/// - unset / empty / `1` / `on` / anything else -> `usize::MAX` (all)
+/// - `1` / `on` / `all` -> `usize::MAX` (all)
+/// - unset / empty -> [`DEFAULT_KEEP_DRAWN_PIPELINES`] (`1500`)
 fn parse_keep_drawn_pipelines_limit(value: Option<&str>) -> usize {
     let Some(v) = value else {
-        return usize::MAX;
+        return DEFAULT_KEEP_DRAWN_PIPELINES;
     };
     let trimmed = v.trim();
+    if trimmed.is_empty() {
+        return DEFAULT_KEEP_DRAWN_PIPELINES;
+    }
     if matches!(trimmed.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no") {
         return 0;
     }
@@ -979,8 +987,22 @@ fn quad_variant_waits() -> bool {
     })
 }
 
+/// Default per-frame pipeline compile wait budget in milliseconds when `LARP_PIPELINE_WAIT_MS`
+/// is unset (KittyGasm AMD default: 8 ms prevents cold/warm driver stalls; `0`/`off` disables).
+const DEFAULT_PIPELINE_WAIT_MS: u64 = 8;
+
 fn parse_wait_budget(raw: Option<&str>) -> Option<Duration> {
-    let ms = raw?.trim().parse::<u64>().ok()?;
+    let Some(v) = raw else {
+        return Some(Duration::from_millis(DEFAULT_PIPELINE_WAIT_MS));
+    };
+    let trimmed = v.trim();
+    if trimmed.is_empty() {
+        return Some(Duration::from_millis(DEFAULT_PIPELINE_WAIT_MS));
+    }
+    if matches!(trimmed.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no") {
+        return None;
+    }
+    let ms = trimmed.parse::<u64>().ok()?;
     (ms > 0).then(|| Duration::from_millis(ms))
 }
 
@@ -3702,10 +3724,11 @@ mod tests {
 
     #[test]
     fn parse_wait_budget_handles_opt_in_values() {
-        assert_eq!(parse_wait_budget(None), None);
-        assert_eq!(parse_wait_budget(Some("")), None);
+        assert_eq!(parse_wait_budget(None), Some(Duration::from_millis(DEFAULT_PIPELINE_WAIT_MS)));
+        assert_eq!(parse_wait_budget(Some("")), Some(Duration::from_millis(DEFAULT_PIPELINE_WAIT_MS)));
         assert_eq!(parse_wait_budget(Some("0")), None);
         assert_eq!(parse_wait_budget(Some(" 0 ")), None);
+        assert_eq!(parse_wait_budget(Some("off")), None);
         assert_eq!(parse_wait_budget(Some("-5")), None);
         assert_eq!(parse_wait_budget(Some("invalid")), None);
         assert_eq!(parse_wait_budget(Some("8")), Some(Duration::from_millis(8)));
@@ -3939,7 +3962,8 @@ mod tests {
         assert!(!parse_keep_drawn_pipelines(Some("off")));
         assert!(!parse_keep_drawn_pipelines(Some("FALSE")));
         assert!(!parse_keep_drawn_pipelines(Some(" no ")));
-        assert_eq!(parse_keep_drawn_pipelines_limit(None), usize::MAX);
+        assert_eq!(parse_keep_drawn_pipelines_limit(None), DEFAULT_KEEP_DRAWN_PIPELINES);
+        assert_eq!(parse_keep_drawn_pipelines_limit(Some("")), DEFAULT_KEEP_DRAWN_PIPELINES);
         assert_eq!(parse_keep_drawn_pipelines_limit(Some("1")), usize::MAX);
         assert_eq!(parse_keep_drawn_pipelines_limit(Some("0")), 0);
         assert_eq!(parse_keep_drawn_pipelines_limit(Some("off")), 0);
