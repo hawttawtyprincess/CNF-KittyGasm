@@ -620,9 +620,19 @@ fn tag_stub(s: &Subrender) -> Vec<u8> {
 }
 
 /// The recording threads to run, if more than the build's: what
-/// `LARP_SUBRENDER_WORKERS` asks for, else `most`.
+/// `LARP_SUBRENDER_WORKERS` asks for, else `most` — unless true async compute
+/// is enabled (`LARP_ASYNC_COMPUTE`, default ON on Phase 4), in which case we
+/// keep the title's 5 recording threads so its native async compute queue stays
+/// enabled (5 × 2 + 1 = 11 <= 12 track slots).
 fn asked(most: usize) -> Option<usize> {
     let Ok(text) = std::env::var("LARP_SUBRENDER_WORKERS") else {
+        if larp_gpu::async_compute() {
+            tracing::info!(
+                "recording threads: keeping {BUILT} so title async compute runs on the host COMPUTE queue \
+                 (set LARP_ASYNC_COMPUTE=0 for {most} recording threads)"
+            );
+            return None;
+        }
         return (most > BUILT).then_some(most);
     };
     match text.trim().parse::<usize>() {
